@@ -1,0 +1,1429 @@
+package com.argutus.factions;
+
+import com.argutus.factions.gov.GovRegistry;
+import com.argutus.factions.gov.GovernmentModule;
+import com.argutus.factions.gov.JuntaModule;
+import com.argutus.factions.gov.MonarchyModule;
+import com.argutus.factions.gov.RepublicModule;
+import com.argutus.factions.hook.FactionEvents;
+import com.argutus.factions.hook.RacesHook;
+import com.argutus.factions.hook.SkillsHook;
+import com.argutus.factions.logic.CompositionMath;
+import com.argutus.factions.logic.DoctrineEffects;
+import com.argutus.factions.logic.TaxMath;
+import com.argutus.factions.logic.UpkeepMath;
+import com.argutus.factions.model.CivilWar;
+import com.argutus.factions.model.CompositionStatus;
+import com.argutus.factions.model.Coup;
+import com.argutus.factions.model.Faction;
+import com.argutus.factions.model.Infiltrator;
+import com.argutus.factions.model.Rank;
+import com.argutus.factions.model.Relation;
+import com.argutus.factions.model.Vote;
+import com.argutus.factions.store.FactionStore;
+import net.milkbowl.vault.economy.Economy;
+import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
+import org.bukkit.Chunk;
+import org.bukkit.Location;
+import org.bukkit.OfflinePlayer;
+import org.bukkit.entity.Player;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/** Owns all live faction state and the daily/weekly engines (upkeep, snapshots, tax, wars, votes). */
+public final class FactionManager {
+
+    public static final class WarData {
+        public long since;
+        public long lastAction;
+    }
+
+    public static final class Invite {
+        public final UUID factionId;
+        public final long expires;
+
+        public Invite(UUID factionId, long expires) {
+            this.factionId = factionId;
+            this.expires = expires;
+        }
+    }
+
+    public static final class Duel {
+        public final UUID challenger;
+        public final UUID warlord;
+        public final UUID factionId;
+        public final long expires;
+
+        public Duel(UUID challenger, UUID warlord, UUID factionId, long expires) {
+            this.challenger = challenger;
+            this.warlord = warlord;
+            this.factionId = factionId;
+            this.expires = expires;
+        }
+    }
+
+    public enum ChatMode { PUBLIC, FACTION, ALLY }
+
+    private final ArgutusFactions plugin;
+    private final GovRegistry govs;
+    private final FactionStore store;
+    private Economy economy;
+
+    private final Map<UUID, Faction> factions = new LinkedHashMap<>();
+    private final Map<UUID, UUID> playerFaction = new HashMap<>();
+    private final Map<String, UUID> claimOwner = new HashMap<>();
+    private final Map<String, Relation> relations = new HashMap<>();
+    private final Map<String, WarData> wars = new HashMap<>();
+    private final List<Vote> votes = new ArrayList<>();
+    private final Map<UUID, Invite> invites = new HashMap<>();
+    private final Map<UUID, List<Double>> snapshots = new HashMap<>();
+    private final Map<UUID, ChatMode> chatModes = new HashMap<>();
+    private final Set<UUID> bypass = new java.util.HashSet<>();
+    private final Map<UUID, Duel> duels = new HashMap<>();
+    private String lastUpkeepDate = "";
+    private String lastTaxDate = "";
+
+    // ---------- Phase 2/3/4 state ----------
+    private final RacesHook racesHook;
+    private final SkillsHook skillsHook;
+    private final List<Coup> coups = new ArrayList<>();
+    private final List<CivilWar> civilWars = new ArrayList<>();
+    private final Map<UUID, Infiltrator> infiltrators = new HashMap<>();
+    /** Daily racial composition snapshots per faction (race id -> count), capped at 7 days. */
+    private final Map<UUID, List<Map<String, Integer>>> compositionSnapshots = new HashMap<>();
+    /** Truce expiry per relation pair key (Warband 3d, Anarchist 24h handshakes). */
+    private final Map<String, Long> relationExpiries = new HashMap<>();
+
+    public FactionManager(ArgutusFactions plugin, GovRegistry govs, FactionStore store) {
+        this.plugin = plugin;
+        this.govs = govs;
+        this.store = store;
+        this.racesHook = new RacesHook(plugin.getLogger());
+        this.skillsHook = new SkillsHook(plugin.getLogger());
+    }
+
+    public ArgutusFactions plugin() { return plugin; }
+    public RacesHook racesHook() { return racesHook; }
+    public SkillsHook skillsHook() { return skillsHook; }
+    public List<Coup> coups() { return coups; }
+    public List<CivilWar> civilWars() { return civilWars; }
+    public Map<UUID, Infiltrator> infiltrators() { return infiltrators; }
+    public Map<UUID, List<Map<String, Integer>>> compositionSnapshots() { return compositionSnapshots; }
+    public Map<String, Long> relationExpiries() { return relationExpiries; }
+
+    public FactionStore store() { return store; }
+
+    public void setEconomy(Economy economy) {
+        this.economy = economy;
+    }
+
+    public Economy economy() {
+        return economy;
+    }
+
+    public GovRegistry govs() {
+        return govs;
+    }
+
+    // ---------- accessors used by the store ----------
+    public Map<UUID, Faction> factions() { return factions; }
+    public Map<String, Relation> relations() { return relations; }
+    public Map<String, WarData> wars() { return wars; }
+    public List<Vote> votes() { return votes; }
+    public Map<UUID, List<Double>> snapshots() { return snapshots; }
+    public String lastUpkeepDate() { return lastUpkeepDate; }
+    public void setLastUpkeepDate(String v) { this.lastUpkeepDate = v == null ? "" : v; }
+    public String lastTaxDate() { return lastTaxDate; }
+    public void setLastTaxDate(String v) { this.lastTaxDate = v == null ? "" : v; }
+
+    public void registerLoaded(Faction f) {
+        factions.put(f.id(), f);
+        for (UUID member : f.members().keySet()) {
+            playerFaction.put(member, f.id());
+        }
+        for (String claim : f.claims()) {
+            claimOwner.put(claim, f.id());
+        }
+    }
+
+    public void save() {
+        store.save(this);
+    }
+
+    public void load() {
+        store.load(this);
+    }
+
+    // ---------- lookups ----------
+    public Faction factionOf(UUID player) {
+        UUID id = playerFaction.get(player);
+        return id == null ? null : factions.get(id);
+    }
+
+    public Faction byId(UUID id) {
+        return factions.get(id);
+    }
+
+    public Faction byName(String name) {
+        for (Faction f : factions.values()) {
+            if (f.name().equalsIgnoreCase(name)) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    public static String chunkKey(String world, int x, int z) {
+        return world + ":" + x + ":" + z;
+    }
+
+    public static String chunkKey(Chunk chunk) {
+        return chunkKey(chunk.getWorld().getName(), chunk.getX(), chunk.getZ());
+    }
+
+    public Faction claimOwnerAt(String key) {
+        UUID id = claimOwner.get(key);
+        return id == null ? null : factions.get(id);
+    }
+
+    public Faction claimOwnerAt(Location loc) {
+        return claimOwnerAt(chunkKey(loc.getWorld().getName(), loc.getBlockX() >> 4, loc.getBlockZ() >> 4));
+    }
+
+    // ---------- messaging ----------
+    public static String color(String text) {
+        return ChatColor.translateAlternateColorCodes('&', text);
+    }
+
+    public void msg(Player player, String text) {
+        player.sendMessage(color("&6[F] &f" + text));
+    }
+
+    public void announce(Faction f, String text) {
+        for (UUID member : f.members().keySet()) {
+            Player p = Bukkit.getPlayer(member);
+            if (p != null) {
+                msg(p, text);
+            }
+        }
+        plugin.getLogger().info("[Faction " + f.name() + "] " + ChatColor.stripColor(color(text)));
+    }
+
+    // ---------- economy ----------
+    public double balance(UUID player) {
+        if (economy == null) {
+            return 0.0;
+        }
+        OfflinePlayer op = Bukkit.getOfflinePlayer(player);
+        return economy.getBalance(op);
+    }
+
+    public boolean withdraw(UUID player, double amount) {
+        if (economy == null || amount <= 0) {
+            return false;
+        }
+        return economy.withdrawPlayer(Bukkit.getOfflinePlayer(player), amount).transactionSuccess();
+    }
+
+    public boolean deposit(UUID player, double amount) {
+        if (economy == null || amount <= 0) {
+            return false;
+        }
+        return economy.depositPlayer(Bukkit.getOfflinePlayer(player), amount).transactionSuccess();
+    }
+
+    public static String money(double amount) {
+        return String.format("%.0f", amount);
+    }
+
+    // ---------- government helpers ----------
+    public GovernmentModule govOf(Faction f) {
+        return govs.get(f.governmentId());
+    }
+
+    /**
+     * Buffs are off during transition, for a Monarchy in Regency, during post-coup
+     * Instability, while Decapitated, and for an insolvent Oligarchy (past its
+     * 7-day founding grace). Junta peacetime decay / Technocracy incompetence
+     * HALVE buffs instead - see halvedBuffs().
+     */
+    public boolean buffsActive(Faction f) {
+        long now = System.currentTimeMillis();
+        if (f.inTransition(now)) {
+            return false;
+        }
+        if (now < f.instabilityUntil() || now < f.decapitatedUntil()) {
+            return false;
+        }
+        if (isRegency(f)) {
+            return false;
+        }
+        if ("oligarchy".equals(f.governmentId())
+                && govOf(f) instanceof com.argutus.factions.gov.OligarchyModule oligarchy) {
+            boolean pastGrace = now - f.createdAt()
+                    >= oligarchy.foundingGraceDays() * 24L * 60 * 60 * 1000;
+            if (pastGrace && f.treasury().balance() < oligarchy.insolventFloor()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Junta decay (14 days with no war) and Technocracy incompetence halve buffs rather than killing them. */
+    public boolean halvedBuffs(Faction f) {
+        if (!buffsActive(f)) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if ("junta".equals(f.governmentId())) {
+            if (govOf(f) instanceof JuntaModule junta && f.peaceSince() > 0
+                    && now - f.peaceSince() >= junta.decayDays() * 24L * 60 * 60 * 1000) {
+                return true;
+            }
+        }
+        if ("technocracy".equals(f.governmentId())
+                && govOf(f) instanceof com.argutus.factions.gov.TechnocracyModule techno) {
+            if (!f.council().isEmpty() && skillsHook.skillsAvailable()) {
+                int total = 0;
+                int counted = 0;
+                for (UUID member : f.council()) {
+                    int level = skillsHook.totalLevel(member);
+                    if (level >= 0) {
+                        total += level;
+                        counted++;
+                    }
+                }
+                if (counted > 0 && (double) total / counted < techno.incompetenceThreshold()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Composition status enum of a faction (weekly-calculated). */
+    public CompositionStatus compositionOf(Faction f) {
+        return CompositionStatus.fromName(f.compositionStatus());
+    }
+
+    /** Live majority race (>50% of members with a known race) or null. Uses the Races hook. */
+    public String majorityRace(Faction f) {
+        Map<String, Integer> counts = liveRaceCounts(f);
+        String top = null;
+        int topCount = 0;
+        int total = 0;
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            total += e.getValue();
+            if (e.getValue() > topCount) {
+                topCount = e.getValue();
+                top = e.getKey();
+            }
+        }
+        return total > 0 && topCount * 2 > total ? top : null;
+    }
+
+    /** Current race counts of a faction's members (race id -> count), race-blind when the hook is off. */
+    public Map<String, Integer> liveRaceCounts(Faction f) {
+        Map<String, Integer> counts = new HashMap<>();
+        for (UUID member : f.members().keySet()) {
+            String race = racesHook.raceIdOf(member);
+            if (race != null) {
+                counts.merge(race, 1, Integer::sum);
+            }
+        }
+        return counts;
+    }
+
+    /** Is this faction a Cursed Theocracy right now (Theocracy + Demon ethnostate + completed rite)? */
+    public boolean isCursed(Faction f) {
+        return "theocracy".equals(f.governmentId()) && f.cursedActive();
+    }
+
+    /** Display name of a faction's government, honouring the Cursed Theocracy variant. */
+    public String governmentDisplay(Faction f) {
+        if (isCursed(f)) {
+            return "Cursed Theocracy";
+        }
+        GovernmentModule gov = govOf(f);
+        return gov == null ? f.governmentId() : gov.display();
+    }
+
+    public boolean isRegency(Faction f) {
+        if (!"monarchy".equals(f.governmentId())) {
+            return false;
+        }
+        GovernmentModule gov = govOf(f);
+        if (!(gov instanceof MonarchyModule monarchy)) {
+            return false;
+        }
+        Player leaderOnline = Bukkit.getPlayer(f.leader());
+        if (leaderOnline != null) {
+            return false;
+        }
+        long lastSeen = Bukkit.getOfflinePlayer(f.leader()).getLastSeen();
+        if (lastSeen == 0) {
+            return false;
+        }
+        long threshold = monarchy.regencyDays() * 24L * 60 * 60 * 1000;
+        return System.currentTimeMillis() - lastSeen >= threshold;
+    }
+
+    public int claimLimit(Faction f) {
+        GovernmentModule gov = govOf(f);
+        int base = plugin.getConfig().getInt("land.claim-base", 10);
+        int perMember = plugin.getConfig().getInt("land.claim-per-member", 5);
+        int limit = gov == null ? base + perMember * f.memberCount()
+                : gov.claimLimit(base, perMember, f.memberCount());
+        if ("feudal".equals(f.governmentId())
+                && gov instanceof com.argutus.factions.gov.FeudalModule feudal) {
+            // Every lord adds their own claim pool on top of the per-member claims.
+            java.util.Set<UUID> lords = new java.util.HashSet<>(f.claimLords().values());
+            lords.remove(f.leader());
+            limit += lords.size() * feudal.lordClaimBonus();
+        }
+        return limit;
+    }
+
+    public int memberCap(Faction f) {
+        GovernmentModule gov = govOf(f);
+        int bonus = gov == null ? 0 : gov.memberCapBonus();
+        return com.argutus.factions.logic.ClaimLimits.memberCap(
+                plugin.getConfig().getInt("member-cap-base", 25), bonus);
+    }
+
+    public double upkeepFor(Faction f) {
+        var cfg = plugin.getConfig();
+        GovernmentModule gov = govOf(f);
+        int free = gov == null ? 0 : gov.freeUpkeepChunks();
+        double raw = UpkeepMath.dailyUpkeep(f.claimCount(), free,
+                cfg.getInt("land.upkeep-tier1-chunks", 20), cfg.getDouble("land.upkeep-tier1-rate", 2),
+                cfg.getInt("land.upkeep-tier2-chunks", 40), cfg.getDouble("land.upkeep-tier2-rate", 5),
+                cfg.getDouble("land.upkeep-tier3-rate", 10));
+        double multiplier;
+        if (isRegency(f) && gov instanceof MonarchyModule monarchy) {
+            multiplier = monarchy.regencyUpkeepMultiplier();
+        } else {
+            multiplier = gov == null ? 1.0 : gov.upkeepMultiplierFor(f, buffsActive(f));
+            if (halvedBuffs(f)) {
+                multiplier = 1.0 - (1.0 - multiplier) / 2.0; // halved buff = half the discount
+            }
+        }
+        // Junta: upkeep -20% while at war.
+        if ("junta".equals(f.governmentId()) && gov instanceof JuntaModule junta && atWar(f)) {
+            multiplier *= junta.warUpkeepMultiplier();
+        }
+        // Doctrine upkeep pair (Mercantile +10%, Ascetic -20%).
+        multiplier *= DoctrineEffects.upkeepMultiplier(f.doctrineId());
+        // Ethnostate unity: upkeep -10%.
+        if (compositionOf(f) == CompositionStatus.ETHNOSTATE) {
+            multiplier *= 0.90;
+        }
+        double total = UpkeepMath.applyMultiplier(raw, multiplier);
+        // Sabotage: upkeep +100% while the sabotage lasts.
+        if (System.currentTimeMillis() < f.sabotageUntil()) {
+            total *= com.argutus.factions.logic.SpyMath.sabotageUpkeepMultiplier();
+        }
+        // Post-coup Instability: upkeep +25%.
+        if (System.currentTimeMillis() < f.instabilityUntil()) {
+            total *= 1.25;
+        }
+        return total;
+    }
+
+    // ---------- faction lifecycle ----------
+    public Faction createFaction(String name, String governmentId, String title, Player founder) {
+        long now = System.currentTimeMillis();
+        Faction f = new Faction(UUID.randomUUID(), name, governmentId, title, founder.getUniqueId(), now);
+        GovernmentModule gov = govOf(f);
+        f.setTaxRate(gov == null ? 0.15 : gov.defaultTaxRate());
+        f.members().put(founder.getUniqueId(), new Faction.MemberData(Rank.LEADER, now));
+        factions.put(f.id(), f);
+        playerFaction.put(founder.getUniqueId(), f.id());
+        // Founding home chunk: claimed free, home set to the founder's position.
+        Location loc = founder.getLocation();
+        String key = chunkKey(loc.getWorld().getName(), loc.getBlockX() >> 4, loc.getBlockZ() >> 4);
+        if (!claimOwner.containsKey(key)) {
+            f.claims().add(key);
+            f.claimTimes().put(key, now);
+            claimOwner.put(key, f.id());
+        }
+        f.setHome(loc.getWorld().getName(), loc.getX(), loc.getY(), loc.getZ(), loc.getYaw(), loc.getPitch());
+        if ("republic".equals(governmentId) && gov instanceof RepublicModule republic) {
+            f.setPresidentTermEnd(now + republic.presidentTermDays() * 24L * 60 * 60 * 1000);
+        }
+        save();
+        FactionEvents.founded(plugin, f, founder.getName());
+        return f;
+    }
+
+    /**
+     * Create a faction without a physical founder (civil-war rebels). No free
+     * home chunk - the caller assigns claims (rebels keep their home claims).
+     */
+    public Faction createSystemFaction(String name, String governmentId, String title, UUID leaderId,
+                                       java.util.Collection<UUID> members) {
+        long now = System.currentTimeMillis();
+        Faction f = new Faction(UUID.randomUUID(), name, governmentId, title, leaderId, now);
+        GovernmentModule gov = govOf(f);
+        f.setTaxRate(gov == null ? 0.15 : gov.defaultTaxRate());
+        for (UUID member : members) {
+            Rank rank = member.equals(leaderId) ? Rank.LEADER : Rank.MEMBER;
+            f.members().put(member, new Faction.MemberData(rank, now));
+            playerFaction.put(member, f.id());
+        }
+        if (!f.members().containsKey(leaderId)) {
+            f.members().put(leaderId, new Faction.MemberData(Rank.LEADER, now));
+            playerFaction.put(leaderId, f.id());
+        }
+        factions.put(f.id(), f);
+        save();
+        return f;
+    }
+
+    /** Move a claim from one faction to another (overclaim / civil-war settlement). */
+    public void transferClaim(Faction from, Faction to, String key) {
+        if (from != null) {
+            from.claims().remove(key);
+            from.claimTimes().remove(key);
+            from.claimLords().remove(key);
+        }
+        to.claims().add(key);
+        to.claimTimes().put(key, System.currentTimeMillis());
+        claimOwner.put(key, to.id());
+        save();
+    }
+
+    public void disbandFaction(Faction f) {
+        for (String claim : new ArrayList<>(f.claims())) {
+            claimOwner.remove(claim);
+        }
+        for (UUID member : new ArrayList<>(f.members().keySet())) {
+            playerFaction.remove(member);
+        }
+        relations.keySet().removeIf(k -> k.contains(f.id().toString()));
+        relationExpiries.keySet().removeIf(k -> k.contains(f.id().toString()));
+        wars.keySet().removeIf(k -> k.contains(f.id().toString()));
+        votes.removeIf(v -> v.factionId().equals(f.id()));
+        coups.removeIf(c -> c.factionId().equals(f.id()));
+        civilWars.removeIf(w -> w.involves(f.id()));
+        infiltrators.values().removeIf(inf -> inf.trueFactionId().equals(f.id()) || inf.hostFactionId().equals(f.id()));
+        compositionSnapshots.remove(f.id());
+        invites.values().removeIf(inv -> inv.factionId.equals(f.id()));
+        factions.remove(f.id());
+        save();
+    }
+
+    public void addMember(Faction f, UUID player, Rank rank) {
+        f.members().put(player, new Faction.MemberData(rank, System.currentTimeMillis()));
+        playerFaction.put(player, f.id());
+        invites.remove(player);
+        save();
+    }
+
+    public void removeMember(Faction f, UUID player) {
+        f.members().remove(player);
+        playerFaction.remove(player);
+        chatModes.remove(player);
+        if (plugin.politics() != null) {
+            plugin.politics().onPlayerLeaveFaction(player, f);
+        }
+        save();
+    }
+
+    // ---------- claims ----------
+    public boolean isAdjacentToOwn(Faction f, String key) {
+        String[] parts = key.split(":");
+        String world = parts[0];
+        int x = Integer.parseInt(parts[1]);
+        int z = Integer.parseInt(parts[2]);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) {
+                    continue;
+                }
+                UUID owner = claimOwner.get(chunkKey(world, x + dx, z + dz));
+                if (f.id().equals(owner)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Claim the chunk for the faction; returns an error message or null on success. Cost handled inside. */
+    public String claimChunk(Player player, Faction f, Chunk chunk) {
+        String key = chunkKey(chunk);
+        if (claimOwner.containsKey(key)) {
+            return "That chunk is already claimed.";
+        }
+        if (f.claimCount() >= claimLimit(f)) {
+            return "Claim limit reached (" + claimLimit(f) + ").";
+        }
+        if (plugin.getConfig().getBoolean("land.contiguity-required", true)
+                && !f.claims().isEmpty() && !isAdjacentToOwn(f, key)) {
+            return "Claims must be contiguous with your existing land.";
+        }
+        double cost = plugin.getConfig().getDouble("land.claim-cost", 50);
+        boolean foundingFree = f.claims().isEmpty();
+        if (!foundingFree && cost > 0) {
+            if (f.treasury().canAfford(cost)) {
+                f.treasury().withdraw(cost);
+                msg(player, "Claimed for " + money(cost) + " from the faction treasury.");
+            } else if (balance(player.getUniqueId()) >= cost && withdraw(player.getUniqueId(), cost)) {
+                msg(player, "Claimed for " + money(cost) + " from YOUR balance (treasury was short).");
+            } else {
+                return "Neither the treasury nor you can afford the " + money(cost) + " claim cost.";
+            }
+        }
+        f.claims().add(key);
+        f.claimTimes().put(key, System.currentTimeMillis());
+        claimOwner.put(key, f.id());
+        if ("feudal".equals(f.governmentId())) {
+            // The claim belongs to the fief of whoever claimed it (the King's claims are the capital).
+            f.claimLords().put(key, player.getUniqueId());
+        }
+        save();
+        return null;
+    }
+
+    public String unclaimChunk(Faction f, Chunk chunk) {
+        String key = chunkKey(chunk);
+        if (!f.id().equals(claimOwner.get(key))) {
+            return "That chunk is not yours.";
+        }
+        f.claims().remove(key);
+        f.claimTimes().remove(key);
+        f.claimLords().remove(key);
+        if (key.equals(f.altarClaim())) {
+            f.setAltarClaim(null);
+        }
+        if (key.equals(f.cursedAltarClaim())) {
+            f.setCursedAltarClaim(null);
+        }
+        claimOwner.remove(key);
+        if (f.hasHome() && chunkKey(f.homeWorld(), (int) Math.floor(f.homeX()) >> 4, (int) Math.floor(f.homeZ()) >> 4).equals(key)) {
+            f.clearHome();
+        }
+        save();
+        return null;
+    }
+
+    // ---------- relations & war ----------
+    public static String pairKey(UUID a, UUID b) {
+        String x = a.toString();
+        String y = b.toString();
+        return x.compareTo(y) <= 0 ? x + "|" + y : y + "|" + x;
+    }
+
+    public Relation relationBetween(Faction a, Faction b) {
+        if (a == null || b == null) {
+            return Relation.NEUTRAL;
+        }
+        if (a.id().equals(b.id())) {
+            return Relation.ALLY;
+        }
+        return relations.getOrDefault(pairKey(a.id(), b.id()), Relation.NEUTRAL);
+    }
+
+    public void setRelation(Faction a, Faction b, Relation relation) {
+        String key = pairKey(a.id(), b.id());
+        if (relation == Relation.NEUTRAL) {
+            relations.remove(key);
+            relationExpiries.remove(key);
+        } else {
+            relations.put(key, relation);
+            if (relation == Relation.TRUCE) {
+                long expiry = truceExpiryFor(a, b);
+                if (expiry > 0) {
+                    relationExpiries.put(key, expiry);
+                } else {
+                    relationExpiries.remove(key);
+                }
+            } else {
+                relationExpiries.remove(key);
+            }
+        }
+        if (relation != Relation.ENEMY && wars.remove(key) != null) {
+            // A war just ended: both sides start their peacetime clocks (Junta decay).
+            long now = System.currentTimeMillis();
+            a.setPeaceSince(now);
+            b.setPeaceSince(now);
+        }
+        save();
+    }
+
+    /** Truces are handshakes for some governments: Warband max 3 days, Anarchist max 24h. 0 = no expiry. */
+    private long truceExpiryFor(Faction a, Faction b) {
+        long now = System.currentTimeMillis();
+        long expiry = 0;
+        if ("warband".equals(a.governmentId()) || "warband".equals(b.governmentId())) {
+            expiry = now + plugin.getConfig().getLong("war.truce-max-days-warband", 3) * 24L * 60 * 60 * 1000;
+        }
+        if (govOf(a) instanceof com.argutus.factions.gov.AnarchistModule anarchist) {
+            long e = now + anarchist.truceMaxHours() * 60L * 60 * 1000;
+            expiry = expiry == 0 ? e : Math.min(expiry, e);
+        }
+        if (govOf(b) instanceof com.argutus.factions.gov.AnarchistModule anarchist) {
+            long e = now + anarchist.truceMaxHours() * 60L * 60 * 1000;
+            expiry = expiry == 0 ? e : Math.min(expiry, e);
+        }
+        return expiry;
+    }
+
+    /** Sweep expired truces back to Neutral (called from the minute tick). */
+    public void sweepRelationExpiries() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, Long> e : new ArrayList<>(relationExpiries.entrySet())) {
+            if (now >= e.getValue()) {
+                relationExpiries.remove(e.getKey());
+                if (relations.get(e.getKey()) == Relation.TRUCE) {
+                    relations.remove(e.getKey());
+                    String[] ids = e.getKey().split("\\|");
+                    Faction a = byId(UUID.fromString(ids[0]));
+                    Faction b = byId(UUID.fromString(ids[1]));
+                    if (a != null && b != null) {
+                        announce(a, "&eYour truce with " + b.name() + " expired.");
+                        announce(b, "&eYour truce with " + a.name() + " expired.");
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Alliance validation (SPEC diplomacy locks). Returns a block reason or null.
+     * Covers: Warband no-alliance, Anarchist no binding alliances, Fascist ideology
+     * lock, Theocracy vs Demon/Tiefling-majority lock, Cursed Theocracy schism
+     * rules, and the Ethnostate kinship lock.
+     */
+    public String allianceBlockReason(Faction a, Faction b) {
+        if ("warband".equals(a.governmentId()) || "warband".equals(b.governmentId())) {
+            return "Warbands cannot ally. Truces only.";
+        }
+        GovernmentModule govA = govOf(a);
+        GovernmentModule govB = govOf(b);
+        if (govA != null && !govA.bindingAlliances()) {
+            return a.name() + " cannot sign binding alliances (truces are handshakes).";
+        }
+        if (govB != null && !govB.bindingAlliances()) {
+            return b.name() + " cannot sign binding alliances (truces are handshakes).";
+        }
+        if (govA != null && !govA.canAllyGovernment(b.governmentId())) {
+            return a.name() + "'s ideology forbids alliance with a " + governmentDisplay(b) + ".";
+        }
+        if (govB != null && !govB.canAllyGovernment(a.governmentId())) {
+            return b.name() + "'s ideology forbids alliance with a " + governmentDisplay(a) + ".";
+        }
+        // Cursed schism: a Cursed Theocracy can never ally a normal Theocracy, and vice versa.
+        if ("theocracy".equals(a.governmentId()) && "theocracy".equals(b.governmentId())
+                && isCursed(a) != isCursed(b)) {
+            return "The schism is permanent: a Cursed Theocracy and a normal Theocracy can never ally.";
+        }
+        // Theocracy faith lock (normal church): no alliance with Demon/Tiefling-majority factions.
+        String majorityA = majorityRace(a);
+        String majorityB = majorityRace(b);
+        if ("theocracy".equals(a.governmentId()) && !isCursed(a)
+                && ("demon".equals(majorityB) || "tiefling".equals(majorityB))) {
+            return "The faith cannot ally with a " + majorityB + "-majority faction. Holy wars only.";
+        }
+        if ("theocracy".equals(b.governmentId()) && !isCursed(b)
+                && ("demon".equals(majorityA) || "tiefling".equals(majorityA))) {
+            return "The faith cannot ally with a " + majorityA + "-majority faction. Holy wars only.";
+        }
+        // Cursed dark pact: CAN ally Demon/Vampire/Tiefling-majority (the reverse of the holy lock) -
+        // no extra block; the holy lock above already excludes cursed factions from it.
+        // Ethnostate kinship lock: ethnostates of different races cannot ally.
+        if (compositionOf(a) == CompositionStatus.ETHNOSTATE
+                && compositionOf(b) == CompositionStatus.ETHNOSTATE
+                && a.compositionRace() != null && b.compositionRace() != null
+                && !a.compositionRace().equals(b.compositionRace())) {
+            return "Kinship lock: ethnostates of different races cannot ally.";
+        }
+        return null;
+    }
+
+    /** Exiled / traitor no-rejoin gate for joins and invites. */
+    public boolean rejoinBlocked(Faction f, UUID player) {
+        Long until = f.noRejoin().get(player);
+        return until != null && System.currentTimeMillis() < until;
+    }
+
+    public void declareWar(Faction a, Faction b) {
+        declareWar(a, b, null);
+    }
+
+    public void declareWar(Faction a, Faction b, String actorName) {
+        String key = pairKey(a.id(), b.id());
+        relations.put(key, Relation.ENEMY);
+        relationExpiries.remove(key);
+        WarData war = new WarData();
+        war.since = System.currentTimeMillis();
+        war.lastAction = war.since;
+        wars.put(key, war);
+        a.setPeaceSince(0);
+        b.setPeaceSince(0);
+        announce(a, "&cWar declared on " + b.name() + "!");
+        announce(b, "&c" + a.name() + " has declared war on you!");
+        FactionEvents.warDeclared(plugin, a, b, actorName);
+        save();
+    }
+
+    public void noteWarAction(Faction a, Faction b) {
+        WarData war = wars.get(pairKey(a.id(), b.id()));
+        if (war != null) {
+            war.lastAction = System.currentTimeMillis();
+            save();
+        }
+    }
+
+    public boolean atWar(Faction f) {
+        for (Map.Entry<String, WarData> e : wars.entrySet()) {
+            if (e.getKey().contains(f.id().toString())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---------- votes ----------
+    public Vote startVote(Faction f, Vote.Type type, UUID proposer, String payload, String description, long windowMillis) {
+        Vote v = new Vote(UUID.randomUUID(), f.id(), type, proposer, payload, description,
+                System.currentTimeMillis() + windowMillis);
+        votes.add(v);
+        announce(f, "&eVote started: &f" + description + " &7- /f vote yes or /f vote no");
+        save();
+        return v;
+    }
+
+    public Vote activeVoteFor(Faction f) {
+        for (Vote v : votes) {
+            if (v.factionId().equals(f.id()) && !v.resolved()) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    public void resolveVote(Vote v) {
+        v.setResolved(true);
+        votes.remove(v);
+        Faction f = byId(v.factionId());
+        if (f == null) {
+            save();
+            return;
+        }
+        boolean passed = v.passed();
+        announce(f, "&eVote " + (passed ? "&aPASSED" : "&cFAILED") + "&e: &f" + v.description()
+                + " &7(" + v.yesCount() + " yes / " + v.noCount() + " no)");
+        if (passed) {
+            executeVote(f, v);
+        } else if (v.type() == Vote.Type.CONFIDENCE && plugin.politics() != null) {
+            plugin.politics().onConfidenceFailed(f, UUID.fromString(v.payload()));
+        }
+        save();
+    }
+
+    private void executeVote(Faction f, Vote v) {
+        var cfg = plugin.getConfig();
+        switch (v.type()) {
+            case TAX -> {
+                double rate = Double.parseDouble(v.payload());
+                f.setTaxRate(rate);
+                if (govOf(f) instanceof RepublicModule republic) {
+                    f.setLuckUntil(System.currentTimeMillis()
+                            + republic.luckHoursAfterTaxVote() * 60L * 60 * 1000);
+                }
+                announce(f, "Tax rate is now " + Math.round(rate * 100) + "%.");
+            }
+            case WAR -> {
+                Faction target = byId(UUID.fromString(v.payload()));
+                if (target != null) {
+                    declareWar(f, target);
+                }
+            }
+            case GOVCHANGE -> changeGovernment(f, v.payload(), true);
+            case SPEND -> {
+                String[] parts = v.payload().split(":");
+                double amount = Double.parseDouble(parts[0]);
+                UUID recipient = UUID.fromString(parts[1]);
+                if (f.treasury().withdraw(amount)) {
+                    deposit(recipient, amount);
+                    announce(f, "Treasury paid " + money(amount) + " to " + nameOf(recipient) + " (voted spend).");
+                } else {
+                    announce(f, "&cVoted spend of " + money(amount) + " failed - treasury is short.");
+                }
+            }
+            case ELECTION -> {
+                UUID candidate = UUID.fromString(v.payload());
+                if (f.members().containsKey(candidate)) {
+                    setLeader(f, candidate);
+                    if (govOf(f) instanceof RepublicModule republic) {
+                        f.setPresidentTermEnd(System.currentTimeMillis()
+                                + republic.presidentTermDays() * 24L * 60 * 60 * 1000);
+                    }
+                    announce(f, nameOf(candidate) + " is the new " + (govOf(f) == null ? "leader" : govOf(f).display()) + " leader.");
+                }
+            }
+            case CONFIDENCE -> {
+                // Payload = the coup plotter who forced the vote. Passed = the leader is deposed.
+                if (plugin.politics() != null) {
+                    plugin.politics().onConfidencePassed(f, UUID.fromString(v.payload()));
+                }
+            }
+            case KICK -> {
+                UUID target = UUID.fromString(v.payload());
+                if (f.members().containsKey(target) && !target.equals(f.leader())) {
+                    announce(f, nameOf(target) + " was voted out of the faction.");
+                    removeMember(f, target);
+                }
+            }
+        }
+    }
+
+    public void setLeader(Faction f, UUID newLeader) {
+        UUID old = f.leader();
+        Faction.MemberData oldData = f.members().get(old);
+        if (oldData != null && !old.equals(newLeader)) {
+            oldData.rank = Rank.MEMBER;
+        }
+        Faction.MemberData newData = f.members().get(newLeader);
+        if (newData != null) {
+            newData.rank = Rank.LEADER;
+        }
+        f.setLeader(newLeader);
+        f.setRegencyAnnounced(false);
+        save();
+    }
+
+    /** Government change execution (cost + cooldown + transition). Returns error or null. */
+    public String changeGovernment(Faction f, String governmentId, boolean chargeCost) {
+        return changeGovernment(f, governmentId, chargeCost, null);
+    }
+
+    public String changeGovernment(Faction f, String governmentId, boolean chargeCost, String actorName) {
+        GovernmentModule gov = govs.get(governmentId);
+        if (gov == null) {
+            return "Unknown government: " + governmentId;
+        }
+        long now = System.currentTimeMillis();
+        if (chargeCost) {
+            // A successful coup opens a free-change window (the takeover menu).
+            boolean freeWindow = now < f.freeGovChangeUntil();
+            if (!freeWindow && now < f.govChangeCooldownUntil()) {
+                return "Government change is on cooldown.";
+            }
+            double cost = plugin.getConfig().getDouble("government-change.cost", 500);
+            if (!freeWindow && !f.treasury().withdraw(cost)) {
+                return "The treasury cannot afford the " + money(cost) + " government change.";
+            }
+            if (freeWindow) {
+                f.setFreeGovChangeUntil(0);
+            }
+        }
+        String fromGov = f.governmentId();
+        f.setGovernmentId(governmentId);
+        if (!"theocracy".equals(governmentId)) {
+            // Leaving the church ends any curse/rite in progress.
+            f.setCursedActive(false);
+            f.setRiteUntil(0);
+            f.setCursedAltarClaim(null);
+        }
+        f.setTaxRate(gov.defaultTaxRate());
+        if (!gov.titles().contains(f.title())) {
+            f.setTitle(gov.titles().isEmpty() ? gov.display() : gov.titles().get(0));
+        }
+        long cooldown = plugin.getConfig().getLong("government-change.cooldown-days", 7) * 24L * 60 * 60 * 1000;
+        long transition = plugin.getConfig().getLong("government-change.transition-hours", 24) * 60L * 60 * 1000;
+        f.setGovChangeCooldownUntil(now + cooldown);
+        f.setTransitionUntil(now + transition);
+        if ("republic".equals(governmentId) && gov instanceof RepublicModule republic) {
+            f.setPresidentTermEnd(now + republic.presidentTermDays() * 24L * 60 * 60 * 1000);
+        }
+        announce(f, "&eGovernment changed to " + gov.display() + "! Buffs are off for "
+                + plugin.getConfig().getLong("government-change.transition-hours", 24) + "h (transition).");
+        FactionEvents.governmentChange(plugin, f, actorName, fromGov, governmentId);
+        save();
+        return null;
+    }
+
+    /** Merchant Oligarchy Board: the richest members by lifetime treasury contributions. */
+    public List<UUID> boardOf(Faction f) {
+        int size = 3;
+        if (govOf(f) instanceof com.argutus.factions.gov.OligarchyModule oligarchy) {
+            size = oligarchy.boardSize();
+        }
+        List<Map.Entry<UUID, Faction.MemberData>> entries = new ArrayList<>(f.members().entrySet());
+        entries.sort((a, b) -> {
+            int byContribution = Double.compare(b.getValue().lifetimeContribution, a.getValue().lifetimeContribution);
+            return byContribution != 0 ? byContribution : Long.compare(a.getValue().joinedAt, b.getValue().joinedAt);
+        });
+        List<UUID> board = new ArrayList<>();
+        for (Map.Entry<UUID, Faction.MemberData> e : entries) {
+            if (board.size() >= size) {
+                break;
+            }
+            board.add(e.getKey());
+        }
+        return board;
+    }
+
+    public static String nameOf(UUID player) {
+        String name = Bukkit.getOfflinePlayer(player).getName();
+        return name == null ? player.toString().substring(0, 8) : name;
+    }
+
+    // ---------- invites / chat / bypass / duels ----------
+    public Map<UUID, Invite> invites() { return invites; }
+    public Map<UUID, ChatMode> chatModes() { return chatModes; }
+    public Set<UUID> bypass() { return bypass; }
+    public Map<UUID, Duel> duels() { return duels; }
+
+    /** Upkeep grace hours for a faction (Anarchist 12h override, everyone else the global config). */
+    public long graceHours(Faction f) {
+        GovernmentModule gov = govOf(f);
+        if (gov != null && gov.upkeepGraceHours() >= 0) {
+            return gov.upkeepGraceHours();
+        }
+        return plugin.getConfig().getLong("land.upkeep-grace-hours", 24);
+    }
+
+    /**
+     * Pay a faction's daily upkeep. Feudal Pacts split the bill across fief funds
+     * by claim share (each fief pays for its own claims; the royal treasury pays
+     * the capital's share and covers fief shortfalls). Returns true when fully paid.
+     */
+    public boolean payUpkeep(Faction f, double upkeep) {
+        if (!"feudal".equals(f.governmentId()) || f.claimLords().isEmpty()) {
+            if (f.treasury().canAfford(upkeep)) {
+                f.treasury().withdraw(upkeep);
+                return true;
+            }
+            return false;
+        }
+        Map<UUID, Integer> claimsByLord = new HashMap<>();
+        for (String claim : f.claims()) {
+            UUID lord = f.claimLords().getOrDefault(claim, f.leader());
+            claimsByLord.merge(lord, 1, Integer::sum);
+        }
+        int totalClaims = Math.max(1, f.claimCount());
+        double unpaid = 0.0;
+        for (Map.Entry<UUID, Integer> e : claimsByLord.entrySet()) {
+            double share = upkeep * e.getValue() / totalClaims;
+            if (e.getKey().equals(f.leader())) {
+                if (!f.treasury().withdraw(share)) {
+                    unpaid += share;
+                }
+            } else if (!f.withdrawFief(e.getKey(), share)) {
+                unpaid += share;
+            }
+        }
+        if (unpaid > 0) {
+            // The crown covers fief shortfalls when it can (and eats the debt when it can't).
+            if (f.treasury().canAfford(unpaid)) {
+                f.treasury().withdraw(unpaid);
+                return true;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    // ---------- daily engine: snapshots + upkeep ----------
+    public void runDailyUpkeep() {
+        long now = System.currentTimeMillis();
+        // 1) Daily balance snapshots for EVERY faction member (tax average).
+        for (Faction f : factions.values()) {
+            for (UUID member : f.members().keySet()) {
+                List<Double> list = snapshots.computeIfAbsent(member, k -> new ArrayList<>());
+                list.add(balance(member));
+                while (list.size() > 7) {
+                    list.remove(0);
+                }
+            }
+            // 1b) Daily racial composition snapshot (weekly composition is calculated from these).
+            if (racesHook.available()) {
+                List<Map<String, Integer>> days = compositionSnapshots.computeIfAbsent(f.id(), k -> new ArrayList<>());
+                days.add(liveRaceCounts(f));
+                while (days.size() > 7) {
+                    days.remove(0);
+                }
+            }
+        }
+        // 2) Per-faction upkeep, offline-tax crossing detection, war lapse, term notices.
+        long lapseMillis = plugin.getConfig().getLong("war.lapse-days", 7) * 24L * 60 * 60 * 1000;
+        for (Faction f : new ArrayList<>(factions.values())) {
+            boolean established = TaxMath.offlineTaxApplies(f.memberCount(), f.claimCount(),
+                    plugin.getConfig().getInt("tax.offline-min-members", 5),
+                    plugin.getConfig().getInt("tax.offline-min-claims", 30));
+            if (established && f.offlineWarnedAt() == 0) {
+                f.setOfflineWarnedAt(now);
+                announce(f, "&eYour faction is now ESTABLISHED (" + f.memberCount() + " members, "
+                        + f.claimCount() + " claims). Offline members will be taxed starting in "
+                        + plugin.getConfig().getInt("tax.offline-warning-days", 3) + " days.");
+            }
+
+            double upkeep = upkeepFor(f);
+            if (upkeep > 0) {
+                if (payUpkeep(f, upkeep)) {
+                    f.setUpkeepDebtSince(0);
+                } else {
+                    long grace = graceHours(f);
+                    if (f.upkeepDebtSince() == 0) {
+                        f.setUpkeepDebtSince(now);
+                        announce(f, "&cTreasury cannot pay upkeep (" + money(upkeep) + "/day)! "
+                                + "Oldest claims start dropping in " + grace + "h.");
+                    } else if (now - f.upkeepDebtSince() >= grace * 60L * 60 * 1000
+                            && !f.claims().isEmpty()) {
+                        String oldest = f.claims().iterator().next();
+                        // Keep the home chunk for last.
+                        if (f.claims().size() > 1 && f.hasHome()
+                                && oldest.equals(chunkKey(f.homeWorld(), (int) Math.floor(f.homeX()) >> 4, (int) Math.floor(f.homeZ()) >> 4))) {
+                            var it = f.claims().iterator();
+                            it.next();
+                            oldest = it.next();
+                        }
+                        f.claims().remove(oldest);
+                        f.claimTimes().remove(oldest);
+                        f.claimLords().remove(oldest);
+                        if (oldest.equals(f.altarClaim())) {
+                            f.setAltarClaim(null);
+                        }
+                        if (oldest.equals(f.cursedAltarClaim())) {
+                            f.setCursedAltarClaim(null);
+                        }
+                        claimOwner.remove(oldest);
+                        f.setUpkeepDebtSince(now); // one claim per day after grace
+                        announce(f, "&cUpkeep unpaid - claim " + oldest + " was lost.");
+                    }
+                }
+            }
+
+            // Watch upkeep (Phase 2 counter-espionage): 25/day from the treasury,
+            // auto-off when the treasury cannot pay; disabled while sabotaged.
+            if (f.watchEnabled()) {
+                if (now < f.sabotageUntil()) {
+                    // Watch is blinded by sabotage - no charge, no protection.
+                } else if (f.treasury().withdraw(plugin.getConfig().getDouble("espionage.watch-daily-cost", 25))) {
+                    // paid silently
+                } else {
+                    f.setWatchEnabled(false);
+                    announce(f, "&cThe Watch has been stood down - the treasury cannot pay its "
+                            + money(plugin.getConfig().getDouble("espionage.watch-daily-cost", 25)) + "/day upkeep.");
+                }
+            }
+
+            // Fascist succession: an absent Supreme Leader is replaced by his Deputy, instantly.
+            if ("fascist".equals(f.governmentId()) && f.deputy() != null
+                    && f.members().containsKey(f.deputy())
+                    && govOf(f) instanceof com.argutus.factions.gov.FascistModule fascist) {
+                Player leaderOnline = Bukkit.getPlayer(f.leader());
+                long lastSeen = Bukkit.getOfflinePlayer(f.leader()).getLastSeen();
+                if (leaderOnline == null && lastSeen > 0
+                        && now - lastSeen >= fascist.deputySuccessionDays() * 24L * 60 * 60 * 1000) {
+                    UUID deputy = f.deputy();
+                    f.setDeputy(null);
+                    setLeader(f, deputy);
+                    announce(f, "&eThe Supreme Leader has vanished. The Deputy, " + nameOf(deputy)
+                            + ", takes command instantly.");
+                }
+            }
+
+            if ("republic".equals(f.governmentId()) && f.presidentTermEnd() > 0 && now > f.presidentTermEnd()) {
+                announce(f, "&eThe President's term has expired. Run /f elect <player> to elect a new one.");
+                f.setPresidentTermEnd(now + 24L * 60 * 60 * 1000); // nag once a day, leader stays as caretaker
+            }
+
+            if (isRegency(f) && !f.regencyAnnounced()) {
+                f.setRegencyAnnounced(true);
+                announce(f, "&cREGENCY: your ruler has been offline 7+ days. Buffs are off, upkeep is up. "
+                        + "An officer can /f crown to take over.");
+            }
+        }
+        // 3) War lapse.
+        for (String key : new ArrayList<>(wars.keySet())) {
+            WarData war = wars.get(key);
+            if (war != null && now - war.lastAction >= lapseMillis) {
+                wars.remove(key);
+                relations.remove(key);
+                String[] ids = key.split("\\|");
+                Faction a = byId(UUID.fromString(ids[0]));
+                Faction b = byId(UUID.fromString(ids[1]));
+                if (a != null && b != null) {
+                    a.setPeaceSince(now);
+                    b.setPeaceSince(now);
+                    announce(a, "&eWar with " + b.name() + " lapsed (7 days, no action). Peace.");
+                    announce(b, "&eWar with " + a.name() + " lapsed (7 days, no action). Peace.");
+                }
+            }
+        }
+        save();
+    }
+
+    // ---------- weekly tax ----------
+
+    /** The rate a faction actually levies this week (fixed governments, Junta war rate, Oligarchy AH-fallback, Ascetic cap). */
+    public double effectiveRate(Faction f) {
+        GovernmentModule gov = govOf(f);
+        double rate = f.taxRate();
+        if (gov != null && gov.taxMode() == GovernmentModule.DecisionMode.FIXED) {
+            rate = gov.defaultTaxRate();
+        }
+        if ("junta".equals(f.governmentId()) && gov instanceof JuntaModule junta && atWar(f)) {
+            rate = junta.warTaxRate();
+        }
+        if ("oligarchy".equals(f.governmentId())
+                && gov instanceof com.argutus.factions.gov.OligarchyModule oligarchy
+                && Bukkit.getPluginManager().getPlugin("AuctionHouse") == null) {
+            // Spec fallback: no AuctionHouse hook -> +3 points on the levy instead of the transaction tax.
+            rate += oligarchy.levyFallbackBonus();
+        }
+        double cap = DoctrineEffects.taxCap(f.doctrineId());
+        if (cap != Double.MAX_VALUE && gov != null && gov.minTaxRate() <= cap) {
+            rate = Math.min(rate, cap);
+        }
+        return Math.max(0.0, rate);
+    }
+
+    /** Per-member rate: Ethnostate honorary citizens pay +5 points. */
+    public double memberRate(Faction f, UUID member, double baseRate) {
+        if (compositionOf(f) == CompositionStatus.ETHNOSTATE && f.compositionRace() != null) {
+            String race = racesHook.raceIdOf(member);
+            if (race != null && !race.equals(f.compositionRace())) {
+                return baseRate + 0.05;
+            }
+        }
+        return baseRate;
+    }
+
+    /** Per-member tax floor: Junta recruits get half floor protection. */
+    public double memberFloor(Faction f, UUID member, double baseFloor) {
+        Faction.MemberData data = f.members().get(member);
+        if ("junta".equals(f.governmentId()) && data != null && data.rank == Rank.RECRUIT) {
+            return baseFloor * 0.5;
+        }
+        return baseFloor;
+    }
+
+    public void runWeeklyTax() {
+        long now = System.currentTimeMillis();
+        double floor = plugin.getConfig().getDouble("tax.floor", 250);
+        double recruitFactor = plugin.getConfig().getDouble("tax.recruit-factor", 0.5);
+        long warningMillis = plugin.getConfig().getLong("tax.offline-warning-days", 3) * 24L * 60 * 60 * 1000;
+
+        // Weekly rollovers first: composition recalculation, Technocracy council,
+        // Collective/Anarchist rotation (the new order taxes under the new status).
+        if (plugin.politics() != null) {
+            plugin.politics().weeklyRollovers();
+        }
+
+        for (Faction f : new ArrayList<>(factions.values())) {
+            GovernmentModule gov = govOf(f);
+            boolean established = TaxMath.offlineTaxApplies(f.memberCount(), f.claimCount(),
+                    plugin.getConfig().getInt("tax.offline-min-members", 5),
+                    plugin.getConfig().getInt("tax.offline-min-claims", 30));
+            boolean offlineActive = TaxMath.offlineTaxActive(established, f.offlineWarnedAt(), now, warningMillis);
+            f.taxedThisCycle().clear();
+
+            if ("feudal".equals(f.governmentId())) {
+                runFeudalCollection(f, offlineActive);
+                continue;
+            }
+
+            double rate = effectiveRate(f);
+            if (rate <= 0) {
+                continue;
+            }
+            double total = 0.0;
+            int taxed = 0;
+            for (Map.Entry<UUID, Faction.MemberData> e : new ArrayList<>(f.members().entrySet())) {
+                UUID member = e.getKey();
+                boolean online = Bukkit.getPlayer(member) != null;
+                if (!online && !offlineActive) {
+                    continue;
+                }
+                List<Double> snaps = snapshots.getOrDefault(member, List.of());
+                double avg = snaps.isEmpty() ? balance(member) : TaxMath.averageBalance(snaps);
+                boolean recruit = e.getValue().rank == Rank.RECRUIT;
+                double due = TaxMath.levy(avg, memberFloor(f, member, floor),
+                        memberRate(f, member, rate), recruit, recruitFactor);
+                if (due <= 0) {
+                    continue;
+                }
+                double collect = Math.min(due, balance(member));
+                if (collect > 0 && withdraw(member, collect)) {
+                    total += collect;
+                    taxed++;
+                    f.taxedThisCycle().add(member);
+                }
+            }
+            if (total > 0) {
+                double bonus = 0.0;
+                if (gov instanceof MonarchyModule monarchy && buffsActive(f)) {
+                    bonus += monarchy.mintBonus();
+                }
+                if (compositionOf(f) == CompositionStatus.ETHNOSTATE) {
+                    bonus += 0.10; // unity compliance
+                }
+                bonus = Math.min(bonus, CompositionMath.collectionBonusCap());
+                double credited = total * CompositionMath.taxCollectionFactor(compositionOf(f)) * (1.0 + bonus);
+                f.treasury().deposit(credited);
+                announce(f, "&eTaxes collected: " + money(total) + " from " + taxed
+                        + " members. Treasury: " + money(f.treasury().balance()) + ".");
+            }
+
+            if ("oligarchy".equals(f.governmentId())
+                    && gov instanceof com.argutus.factions.gov.OligarchyModule oligarchy) {
+                runOligarchyWeek(f, oligarchy);
+            }
+            if ("collective".equals(f.governmentId())
+                    && gov instanceof com.argutus.factions.gov.CollectiveModule collective) {
+                runCollectiveDividend(f, collective, now);
+            }
+        }
+        snapshots.clear();
+        save();
+    }
+
+    /** Oligarchy weekly: 2% treasury interest (capped) + the no-AuctionHouse dividend fallback. */
+    private void runOligarchyWeek(Faction f, com.argutus.factions.gov.OligarchyModule oligarchy) {
+        double interest = Math.min(f.treasury().balance() * oligarchy.interestRate(), oligarchy.interestCap());
+        if (interest > 0) {
+            f.treasury().deposit(interest);
+            announce(f, "&eTreasury interest: +" + money(interest) + " this week.");
+        }
+        if (Bukkit.getPluginManager().getPlugin("AuctionHouse") == null
+                && f.treasury().balance() > oligarchy.dividendTreasuryThreshold()
+                && !f.members().isEmpty()) {
+            double each = oligarchy.dividendAmount();
+            double totalCost = each * f.memberCount();
+            if (f.treasury().withdraw(totalCost)) {
+                for (UUID member : f.members().keySet()) {
+                    deposit(member, each);
+                }
+                announce(f, "&eThe Board declares a dividend: " + money(each) + " to every member.");
+            }
+        }
+    }
+
+    /** Collective weekly: surplus above the reserve is split equally to members who were taxed and meet the tenure rule. */
+    private void runCollectiveDividend(Faction f, com.argutus.factions.gov.CollectiveModule collective, long now) {
+        long tenureDays = collective.dividendTenureDays();
+        if (compositionOf(f) == CompositionStatus.MELTING_POT) {
+            tenureDays = 3; // Proletarian International synergy
+        }
+        List<UUID> eligible = new ArrayList<>();
+        for (UUID member : f.taxedThisCycle()) {
+            Faction.MemberData data = f.members().get(member);
+            if (data != null && now - data.joinedAt >= tenureDays * 24L * 60 * 60 * 1000) {
+                eligible.add(member);
+            }
+        }
+        double surplus = f.treasury().balance() - collective.dividendReserve();
+        if (surplus <= 0 || eligible.isEmpty()) {
+            return;
+        }
+        double each = surplus / eligible.size();
+        if (each <= 0 || !f.treasury().withdraw(surplus)) {
+            return;
+        }
+        for (UUID member : eligible) {
+            deposit(member, each);
+        }
+        announce(f, "&eCollective dividend: " + money(each) + " to each of " + eligible.size()
+                + " contributing members. The reserve holds " + money(collective.dividendReserve()) + ".");
+    }
+
+    /**
+     * Feudal weekly: members pay the fixed levy to their lord's fief fund (the
+     * lord of the fief containing their first ArgutusCore home; the King's fund -
+     * the royal treasury - by default), then every lord passes the upward share
+     * of their fund to the royal treasury.
+     */
+    private void runFeudalCollection(Faction f, boolean offlineActive) {
+        if (!(govOf(f) instanceof com.argutus.factions.gov.FeudalModule feudal)) {
+            return;
+        }
+        double floor = plugin.getConfig().getDouble("tax.floor", 250);
+        double recruitFactor = plugin.getConfig().getDouble("tax.recruit-factor", 0.5);
+        double rate = feudal.defaultTaxRate();
+        double total = 0.0;
+        int taxed = 0;
+        for (Map.Entry<UUID, Faction.MemberData> e : new ArrayList<>(f.members().entrySet())) {
+            UUID member = e.getKey();
+            boolean online = Bukkit.getPlayer(member) != null;
+            if (!online && !offlineActive) {
+                continue;
+            }
+            List<Double> snaps = snapshots.getOrDefault(member, List.of());
+            double avg = snaps.isEmpty() ? balance(member) : TaxMath.averageBalance(snaps);
+            boolean recruit = e.getValue().rank == Rank.RECRUIT;
+            double due = TaxMath.levy(avg, floor, rate, recruit, recruitFactor);
+            if (due <= 0) {
+                continue;
+            }
+            double collect = Math.min(due, balance(member));
+            if (collect > 0 && withdraw(member, collect)) {
+                total += collect;
+                taxed++;
+                f.taxedThisCycle().add(member);
+                UUID lord = lordOfMember(f, member);
+                if (lord.equals(f.leader())) {
+                    f.treasury().deposit(collect);
+                } else {
+                    f.depositFief(lord, collect);
+                }
+            }
+        }
+        // Lords pass the upward share of their fief funds to the crown.
+        for (UUID lord : new ArrayList<>(f.fiefFunds().keySet())) {
+            if (lord.equals(f.leader())) {
+                continue;
+            }
+            double fund = f.fiefFund(lord);
+            double upward = fund * feudal.upwardShare();
+            if (upward > 0 && f.withdrawFief(lord, upward)) {
+                f.treasury().deposit(upward);
+            }
+        }
+        if (total > 0) {
+            announce(f, "&eFeudal levies collected: " + money(total) + " from " + taxed
+                    + " members (lords keep their fief funds; the crown's share is in the treasury: "
+                    + money(f.treasury().balance()) + ").");
+        }
+    }
+
+    /** The lord a member's levy flows to: lord of the fief holding their first Core home, else the King. */
+    public UUID lordOfMember(Faction f, UUID member) {
+        List<org.bukkit.Location> homes = skillsHook.homesOf(member);
+        for (org.bukkit.Location home : homes) {
+            String key = chunkKey(home.getWorld().getName(), home.getBlockX() >> 4, home.getBlockZ() >> 4);
+            if (f.claims().contains(key)) {
+                UUID lord = f.claimLords().get(key);
+                if (lord != null && f.members().containsKey(lord)) {
+                    return lord;
+                }
+            }
+        }
+        return f.leader();
+    }
+
+    /** Projected levy for /f tax. */
+    public double projectedLevy(Faction f, UUID player) {
+        double floor = plugin.getConfig().getDouble("tax.floor", 250);
+        double recruitFactor = plugin.getConfig().getDouble("tax.recruit-factor", 0.5);
+        List<Double> snaps = snapshots.getOrDefault(player, List.of());
+        double avg = snaps.isEmpty() ? balance(player) : TaxMath.averageBalance(snaps);
+        Faction.MemberData data = f.members().get(player);
+        boolean recruit = data != null && data.rank == Rank.RECRUIT;
+        return TaxMath.projectedLevy(avg, memberFloor(f, player, floor),
+                memberRate(f, player, effectiveRate(f)), recruit, recruitFactor);
+    }
+}

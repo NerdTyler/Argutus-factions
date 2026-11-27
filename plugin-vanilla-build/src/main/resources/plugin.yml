@@ -1,0 +1,24 @@
+name: ArgutusFactions
+version: 1.1.0
+main: com.argutus.factions.ArgutusFactions
+api-version: '1.21'
+author: Gord (for Argutus Gaming)
+description: House factions plugin - all 11 governments, doctrines, weekly taxes, chunk claims, treasury, diplomacy, coups, espionage, racial composition, civil wars, infiltrators, overclaim and a BlueMap claim overlay.
+depend: [Vault]
+softdepend: [ArgutusCore, ArgutusRaces, BlueMap]
+commands:
+  f:
+    description: ArgutusFactions - all faction commands
+    usage: /f help
+    permission: argutusfactions.use
+  faction:
+    description: Alias for /f
+    usage: /faction help
+    permission: argutusfactions.use
+permissions:
+  argutusfactions.use:
+    description: Use /f commands
+    default: true
+  argutusfactions.admin:
+    description: Admin commands (/f admin reload, setgov, disband, bypass)
+    default: op

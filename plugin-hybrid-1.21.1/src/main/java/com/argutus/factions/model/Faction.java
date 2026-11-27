@@ -1,0 +1,263 @@
+package com.argutus.factions.model;
+
+import com.argutus.factions.logic.TreasuryLedger;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/** Mutable faction state. Persistence lives in FactionStore; rules live in the government modules. */
+public final class Faction {
+
+    public static final class MemberData {
+        public Rank rank;
+        public long joinedAt;
+        public double lifetimeContribution;
+
+        public MemberData(Rank rank, long joinedAt) {
+            this.rank = rank;
+            this.joinedAt = joinedAt;
+            this.lifetimeContribution = 0.0;
+        }
+    }
+
+    private final UUID id;
+    private String name;
+    private String description = "";
+    private String governmentId;
+    private String title;
+    private UUID leader;
+    private final Map<UUID, MemberData> members = new LinkedHashMap<>();
+    /** Claim keys "world:x:z" in claim order (oldest first - upkeep drops from the front). */
+    private final Set<String> claims = new LinkedHashSet<>();
+    private final Map<String, Long> claimTimes = new LinkedHashMap<>();
+    private final TreasuryLedger treasury = new TreasuryLedger();
+    private double taxRate;
+    private boolean open;
+    private long createdAt;
+    private String homeWorld;
+    private double homeX, homeY, homeZ;
+    private float homeYaw, homePitch;
+    private boolean hasHome;
+    private long govChangeCooldownUntil;
+    private long transitionUntil;
+    private long offlineWarnedAt;       // first time the offline-tax threshold was crossed (0 = never)
+    private long upkeepDebtSince;       // when the treasury first failed upkeep (0 = solvent)
+    private long presidentTermEnd;
+    private String presidentSpendDay = "";
+    private double presidentSpendToday;
+    private long luckUntil;
+    private boolean regencyAnnounced;
+
+    // ---------- Phase 2/3/4 state ----------
+    private String doctrineId = "none";
+    private long doctrineCooldownUntil;
+    private String compositionStatus = "FOUNDING";
+    private String compositionRace;
+    private double compositionShare;
+    private int compositionDistinctRaces;
+    private boolean watchEnabled;
+    private long sabotageUntil;
+    private long decapitatedUntil;
+    private long decapitateImmuneUntil;
+    private long alertImmuneUntil;
+    private long inciteUntil;
+    private long instabilityUntil;
+    private UUID deputy;
+    private int rotationIndex;
+    private final java.util.List<UUID> council = new ArrayList<>();
+    private String altarClaim;
+    private String cursedAltarClaim;
+    private long riteUntil;
+    private boolean cursedActive;
+    /** Feudal: fief funds per lord (the royal treasury is the main ledger; the King's own fund is keyed by the leader's uuid too). */
+    private final Map<UUID, Double> fiefFunds = new LinkedHashMap<>();
+    /** Feudal: claim key -> the lord who claimed it (their fief). */
+    private final Map<String, UUID> claimLords = new LinkedHashMap<>();
+    /** Failed-coup traitors: player -> traitor mark expiry. */
+    private final Map<UUID, Long> traitors = new LinkedHashMap<>();
+    /** Exiled players: player -> no-rejoin expiry. */
+    private final Map<UUID, Long> noRejoin = new LinkedHashMap<>();
+    private long civilWarImmuneUntil;
+    private long peaceSince;
+    private final Set<UUID> taxedThisCycle = new LinkedHashSet<>();
+    private long freeGovChangeUntil;
+    private long overclaimCooldownUntil;
+    /** Espionage cooldowns: "actionId:targetFactionId" -> ready-at millis. */
+    private final Map<String, Long> spyCooldowns = new LinkedHashMap<>();
+
+    public Faction(UUID id, String name, String governmentId, String title, UUID leader, long createdAt) {
+        this.id = id;
+        this.name = name;
+        this.governmentId = governmentId;
+        this.title = title;
+        this.leader = leader;
+        this.createdAt = createdAt;
+        this.peaceSince = createdAt;
+    }
+
+    public UUID id() { return id; }
+    public String name() { return name; }
+    public void setName(String name) { this.name = name; }
+    public String description() { return description; }
+    public void setDescription(String description) { this.description = description; }
+    public String governmentId() { return governmentId; }
+    public void setGovernmentId(String governmentId) { this.governmentId = governmentId; }
+    public String title() { return title; }
+    public void setTitle(String title) { this.title = title; }
+    public UUID leader() { return leader; }
+    public void setLeader(UUID leader) { this.leader = leader; }
+    public Map<UUID, MemberData> members() { return members; }
+    public Set<String> claims() { return claims; }
+    public Map<String, Long> claimTimes() { return claimTimes; }
+    public TreasuryLedger treasury() { return treasury; }
+    public double taxRate() { return taxRate; }
+    public void setTaxRate(double taxRate) { this.taxRate = taxRate; }
+    public boolean open() { return open; }
+    public void setOpen(boolean open) { this.open = open; }
+    public long createdAt() { return createdAt; }
+    public void setCreatedAt(long createdAt) { this.createdAt = createdAt; }
+
+    public boolean hasHome() { return hasHome; }
+    public String homeWorld() { return homeWorld; }
+    public double homeX() { return homeX; }
+    public double homeY() { return homeY; }
+    public double homeZ() { return homeZ; }
+    public float homeYaw() { return homeYaw; }
+    public float homePitch() { return homePitch; }
+
+    public void setHome(String world, double x, double y, double z, float yaw, float pitch) {
+        this.homeWorld = world;
+        this.homeX = x;
+        this.homeY = y;
+        this.homeZ = z;
+        this.homeYaw = yaw;
+        this.homePitch = pitch;
+        this.hasHome = true;
+    }
+
+    public void clearHome() {
+        this.hasHome = false;
+        this.homeWorld = null;
+    }
+
+    public long govChangeCooldownUntil() { return govChangeCooldownUntil; }
+    public void setGovChangeCooldownUntil(long v) { this.govChangeCooldownUntil = v; }
+    public long transitionUntil() { return transitionUntil; }
+    public void setTransitionUntil(long v) { this.transitionUntil = v; }
+    public long offlineWarnedAt() { return offlineWarnedAt; }
+    public void setOfflineWarnedAt(long v) { this.offlineWarnedAt = v; }
+    public long upkeepDebtSince() { return upkeepDebtSince; }
+    public void setUpkeepDebtSince(long v) { this.upkeepDebtSince = v; }
+    public long presidentTermEnd() { return presidentTermEnd; }
+    public void setPresidentTermEnd(long v) { this.presidentTermEnd = v; }
+    public String presidentSpendDay() { return presidentSpendDay; }
+    public double presidentSpendToday() { return presidentSpendToday; }
+
+    public void recordPresidentSpend(String day, double amount) {
+        if (!day.equals(this.presidentSpendDay)) {
+            this.presidentSpendDay = day;
+            this.presidentSpendToday = 0.0;
+        }
+        this.presidentSpendToday += amount;
+    }
+
+    public double presidentSpendOn(String day) {
+        return day.equals(this.presidentSpendDay) ? this.presidentSpendToday : 0.0;
+    }
+
+    public long luckUntil() { return luckUntil; }
+    public void setLuckUntil(long v) { this.luckUntil = v; }
+    public boolean regencyAnnounced() { return regencyAnnounced; }
+    public void setRegencyAnnounced(boolean v) { this.regencyAnnounced = v; }
+
+    // ---------- Phase 2/3/4 accessors ----------
+    public String doctrineId() { return doctrineId; }
+    public void setDoctrineId(String v) { this.doctrineId = v == null ? "none" : v; }
+    public long doctrineCooldownUntil() { return doctrineCooldownUntil; }
+    public void setDoctrineCooldownUntil(long v) { this.doctrineCooldownUntil = v; }
+    public String compositionStatus() { return compositionStatus; }
+    public void setCompositionStatus(String v) { this.compositionStatus = v == null ? "FOUNDING" : v; }
+    public String compositionRace() { return compositionRace; }
+    public void setCompositionRace(String v) { this.compositionRace = v; }
+    public double compositionShare() { return compositionShare; }
+    public void setCompositionShare(double v) { this.compositionShare = v; }
+    public int compositionDistinctRaces() { return compositionDistinctRaces; }
+    public void setCompositionDistinctRaces(int v) { this.compositionDistinctRaces = v; }
+    public boolean watchEnabled() { return watchEnabled; }
+    public void setWatchEnabled(boolean v) { this.watchEnabled = v; }
+    public long sabotageUntil() { return sabotageUntil; }
+    public void setSabotageUntil(long v) { this.sabotageUntil = v; }
+    public long decapitatedUntil() { return decapitatedUntil; }
+    public void setDecapitatedUntil(long v) { this.decapitatedUntil = v; }
+    public long decapitateImmuneUntil() { return decapitateImmuneUntil; }
+    public void setDecapitateImmuneUntil(long v) { this.decapitateImmuneUntil = v; }
+    public long alertImmuneUntil() { return alertImmuneUntil; }
+    public void setAlertImmuneUntil(long v) { this.alertImmuneUntil = v; }
+    public long inciteUntil() { return inciteUntil; }
+    public void setInciteUntil(long v) { this.inciteUntil = v; }
+    public long instabilityUntil() { return instabilityUntil; }
+    public void setInstabilityUntil(long v) { this.instabilityUntil = v; }
+    public UUID deputy() { return deputy; }
+    public void setDeputy(UUID v) { this.deputy = v; }
+    public int rotationIndex() { return rotationIndex; }
+    public void setRotationIndex(int v) { this.rotationIndex = v; }
+    public java.util.List<UUID> council() { return council; }
+    public String altarClaim() { return altarClaim; }
+    public void setAltarClaim(String v) { this.altarClaim = v; }
+    public String cursedAltarClaim() { return cursedAltarClaim; }
+    public void setCursedAltarClaim(String v) { this.cursedAltarClaim = v; }
+    public long riteUntil() { return riteUntil; }
+    public void setRiteUntil(long v) { this.riteUntil = v; }
+    public boolean cursedActive() { return cursedActive; }
+    public void setCursedActive(boolean v) { this.cursedActive = v; }
+    public Map<UUID, Double> fiefFunds() { return fiefFunds; }
+    public Map<String, UUID> claimLords() { return claimLords; }
+    public Map<UUID, Long> traitors() { return traitors; }
+    public Map<UUID, Long> noRejoin() { return noRejoin; }
+    public long civilWarImmuneUntil() { return civilWarImmuneUntil; }
+    public void setCivilWarImmuneUntil(long v) { this.civilWarImmuneUntil = v; }
+    public long peaceSince() { return peaceSince; }
+    public void setPeaceSince(long v) { this.peaceSince = v; }
+    public Set<UUID> taxedThisCycle() { return taxedThisCycle; }
+    public long freeGovChangeUntil() { return freeGovChangeUntil; }
+    public void setFreeGovChangeUntil(long v) { this.freeGovChangeUntil = v; }
+    public long overclaimCooldownUntil() { return overclaimCooldownUntil; }
+    public void setOverclaimCooldownUntil(long v) { this.overclaimCooldownUntil = v; }
+    public Map<String, Long> spyCooldowns() { return spyCooldowns; }
+
+    public double fiefFund(UUID lord) {
+        return fiefFunds.getOrDefault(lord, 0.0);
+    }
+
+    public void depositFief(UUID lord, double amount) {
+        if (amount > 0) {
+            fiefFunds.merge(lord, amount, Double::sum);
+        }
+    }
+
+    public boolean withdrawFief(UUID lord, double amount) {
+        double current = fiefFund(lord);
+        if (amount <= 0 || amount > current) {
+            return false;
+        }
+        fiefFunds.put(lord, current - amount);
+        return true;
+    }
+
+    public int memberCount() { return members.size(); }
+    public int claimCount() { return claims.size(); }
+
+    public Rank rankOf(UUID player) {
+        MemberData data = members.get(player);
+        return data == null ? null : data.rank;
+    }
+
+    /** Government buffs are off during the 24h post-change transition (checked again per-government). */
+    public boolean inTransition(long now) {
+        return now < transitionUntil;
+    }
+}

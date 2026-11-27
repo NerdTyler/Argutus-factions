@@ -1,0 +1,61 @@
+package com.argutus.factions.hook;
+
+import com.argutus.factions.model.Faction;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.UUID;
+
+/**
+ * Phase 4: MC Bridge faction-event posts. The bridge already tails the hybrid
+ * server log; the plugin therefore emits ONE structured log line per faction
+ * event and the bridge renders/posts it. Format (pipe-delimited, stable):
+ *
+ *   FACTION_EVENT|type=founded|faction=<name>|gov=<governmentId>|actor=<playerName or ->|detail=<free text, no pipes>
+ *
+ * Types: founded, war_declared, coup, government_change, civil_war_start,
+ * civil_war_end. This class is the ONLY emitter - keep the format stable.
+ */
+public final class FactionEvents {
+
+    private FactionEvents() {
+    }
+
+    public static void emit(JavaPlugin plugin, String type, Faction faction, String actorName, String detail) {
+        String safeDetail = detail == null ? "" : detail.replace("|", "/").replace("\n", " ");
+        plugin.getLogger().info("FACTION_EVENT|type=" + type
+                + "|faction=" + (faction == null ? "-" : faction.name())
+                + "|gov=" + (faction == null ? "-" : faction.governmentId())
+                + "|actor=" + (actorName == null ? "-" : actorName)
+                + "|detail=" + safeDetail);
+    }
+
+    public static void founded(JavaPlugin plugin, Faction f, String founderName) {
+        emit(plugin, "founded", f, founderName, "A new faction rises: " + f.name()
+                + " (" + f.title() + ", " + f.governmentId() + ")");
+    }
+
+    public static void warDeclared(JavaPlugin plugin, Faction aggressor, Faction target, String actorName) {
+        emit(plugin, "war_declared", aggressor, actorName,
+                aggressor.name() + " declared war on " + target.name());
+    }
+
+    public static void coup(JavaPlugin plugin, Faction f, UUID newLeader, String leaderName) {
+        emit(plugin, "coup", f, leaderName,
+                "Coup in " + f.name() + ": " + leaderName + " takes power");
+    }
+
+    public static void governmentChange(JavaPlugin plugin, Faction f, String actorName, String fromGov, String toGov) {
+        emit(plugin, "government_change", f, actorName,
+                f.name() + " changed government: " + fromGov + " -> " + toGov);
+    }
+
+    public static void civilWarStart(JavaPlugin plugin, Faction loyalists, Faction rebels) {
+        emit(plugin, "civil_war_start", loyalists, null,
+                "Civil war: " + rebels.name() + " rebels against " + loyalists.name());
+    }
+
+    public static void civilWarEnd(JavaPlugin plugin, Faction winner, Faction loser, String how) {
+        emit(plugin, "civil_war_end", winner, null,
+                "Civil war over: " + winner.name() + " defeated " + loser.name() + " (" + how + ")");
+    }
+}

@@ -1,0 +1,515 @@
+package com.argutus.factions.store;
+
+import com.argutus.factions.FactionManager;
+import com.argutus.factions.model.Faction;
+import com.argutus.factions.model.Rank;
+import com.argutus.factions.model.Relation;
+import com.argutus.factions.model.Vote;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.YamlConfiguration;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** YAML persistence for all faction state (factions.yml in the plugin data folder). */
+public final class FactionStore {
+
+    private final File file;
+    /** Politics state staged at load time (PoliticsEngine is built after the store loads) and drained by its constructor. */
+    private final Map<UUID, Long> pendingCoupCooldowns = new java.util.HashMap<>();
+    private final Map<UUID, UUID> pendingPlants = new java.util.HashMap<>();
+
+    public FactionStore(File file) {
+        this.file = file;
+    }
+
+    public Map<UUID, Long> drainCoupCooldowns() {
+        Map<UUID, Long> out = new java.util.HashMap<>(pendingCoupCooldowns);
+        pendingCoupCooldowns.clear();
+        return out;
+    }
+
+    public Map<UUID, UUID> drainPendingPlants() {
+        Map<UUID, UUID> out = new java.util.HashMap<>(pendingPlants);
+        pendingPlants.clear();
+        return out;
+    }
+
+    public void save(FactionManager manager) {
+        YamlConfiguration yaml = new YamlConfiguration();
+
+        for (Faction f : manager.factions().values()) {
+            String base = "factions." + f.id() + ".";
+            yaml.set(base + "name", f.name());
+            yaml.set(base + "description", f.description());
+            yaml.set(base + "government", f.governmentId());
+            yaml.set(base + "title", f.title());
+            yaml.set(base + "leader", f.leader().toString());
+            yaml.set(base + "treasury", f.treasury().balance());
+            yaml.set(base + "tax-rate", f.taxRate());
+            yaml.set(base + "open", f.open());
+            yaml.set(base + "created-at", f.createdAt());
+            yaml.set(base + "gov-cooldown-until", f.govChangeCooldownUntil());
+            yaml.set(base + "transition-until", f.transitionUntil());
+            yaml.set(base + "offline-warned-at", f.offlineWarnedAt());
+            yaml.set(base + "upkeep-debt-since", f.upkeepDebtSince());
+            yaml.set(base + "president-term-end", f.presidentTermEnd());
+            yaml.set(base + "president-spend-day", f.presidentSpendDay());
+            yaml.set(base + "president-spend-today", f.presidentSpendToday());
+            yaml.set(base + "luck-until", f.luckUntil());
+            // Phase 2/3/4 faction state.
+            yaml.set(base + "doctrine", f.doctrineId());
+            yaml.set(base + "doctrine-cooldown-until", f.doctrineCooldownUntil());
+            yaml.set(base + "composition-status", f.compositionStatus());
+            yaml.set(base + "composition-race", f.compositionRace());
+            yaml.set(base + "composition-share", f.compositionShare());
+            yaml.set(base + "composition-distinct", f.compositionDistinctRaces());
+            yaml.set(base + "watch-enabled", f.watchEnabled());
+            yaml.set(base + "sabotage-until", f.sabotageUntil());
+            yaml.set(base + "decapitated-until", f.decapitatedUntil());
+            yaml.set(base + "decapitate-immune-until", f.decapitateImmuneUntil());
+            yaml.set(base + "alert-immune-until", f.alertImmuneUntil());
+            yaml.set(base + "incite-until", f.inciteUntil());
+            yaml.set(base + "instability-until", f.instabilityUntil());
+            yaml.set(base + "deputy", f.deputy() == null ? null : f.deputy().toString());
+            yaml.set(base + "rotation-index", f.rotationIndex());
+            List<String> council = new ArrayList<>();
+            for (UUID member : f.council()) {
+                council.add(member.toString());
+            }
+            yaml.set(base + "council", council);
+            yaml.set(base + "altar-claim", f.altarClaim());
+            yaml.set(base + "cursed-altar-claim", f.cursedAltarClaim());
+            yaml.set(base + "rite-until", f.riteUntil());
+            yaml.set(base + "cursed-active", f.cursedActive());
+            for (Map.Entry<UUID, Double> e : f.fiefFunds().entrySet()) {
+                yaml.set(base + "fief-funds." + e.getKey(), e.getValue());
+            }
+            for (Map.Entry<String, UUID> e : f.claimLords().entrySet()) {
+                yaml.set(base + "claim-lords." + e.getKey().replace(":", ";"), e.getValue().toString());
+            }
+            for (Map.Entry<UUID, Long> e : f.traitors().entrySet()) {
+                yaml.set(base + "traitors." + e.getKey(), e.getValue());
+            }
+            for (Map.Entry<UUID, Long> e : f.noRejoin().entrySet()) {
+                yaml.set(base + "no-rejoin." + e.getKey(), e.getValue());
+            }
+            yaml.set(base + "civil-war-immune-until", f.civilWarImmuneUntil());
+            yaml.set(base + "peace-since", f.peaceSince());
+            yaml.set(base + "overclaim-cooldown-until", f.overclaimCooldownUntil());
+            for (Map.Entry<String, Long> e : f.spyCooldowns().entrySet()) {
+                yaml.set(base + "spy-cooldowns." + e.getKey().replace(":", ";"), e.getValue());
+            }
+            List<String> taxed = new ArrayList<>();
+            for (UUID member : f.taxedThisCycle()) {
+                taxed.add(member.toString());
+            }
+            yaml.set(base + "taxed-this-cycle", taxed);
+            if (f.hasHome()) {
+                yaml.set(base + "home.world", f.homeWorld());
+                yaml.set(base + "home.x", f.homeX());
+                yaml.set(base + "home.y", f.homeY());
+                yaml.set(base + "home.z", f.homeZ());
+                yaml.set(base + "home.yaw", (double) f.homeYaw());
+                yaml.set(base + "home.pitch", (double) f.homePitch());
+            }
+            for (Map.Entry<UUID, Faction.MemberData> e : f.members().entrySet()) {
+                String mb = base + "members." + e.getKey() + ".";
+                yaml.set(mb + "rank", e.getValue().rank.name());
+                yaml.set(mb + "joined-at", e.getValue().joinedAt);
+                yaml.set(mb + "contribution", e.getValue().lifetimeContribution);
+            }
+            yaml.set(base + "claims", new ArrayList<>(f.claims()));
+            for (Map.Entry<String, Long> e : f.claimTimes().entrySet()) {
+                yaml.set(base + "claim-times." + e.getKey().replace(":", ";"), e.getValue());
+            }
+        }
+
+        for (Map.Entry<String, Relation> e : manager.relations().entrySet()) {
+            yaml.set("relations." + e.getKey(), e.getValue().name());
+        }
+        for (Map.Entry<String, FactionManager.WarData> e : manager.wars().entrySet()) {
+            yaml.set("wars." + e.getKey() + ".since", e.getValue().since);
+            yaml.set("wars." + e.getKey() + ".last-action", e.getValue().lastAction);
+        }
+
+        int vi = 0;
+        for (Vote v : manager.votes()) {
+            if (v.resolved()) {
+                continue;
+            }
+            String base = "votes." + (vi++) + ".";
+            yaml.set(base + "id", v.id().toString());
+            yaml.set(base + "faction", v.factionId().toString());
+            yaml.set(base + "type", v.type().name());
+            yaml.set(base + "proposer", v.proposer().toString());
+            yaml.set(base + "payload", v.payload());
+            yaml.set(base + "description", v.description());
+            yaml.set(base + "ends-at", v.endsAt());
+            yaml.set(base + "required-fraction", v.requiredYesFraction());
+            List<String> eligible = new ArrayList<>();
+            for (UUID u : v.eligibleVoters()) {
+                eligible.add(u.toString());
+            }
+            yaml.set(base + "eligible", eligible);
+            for (Map.Entry<UUID, Boolean> b : v.ballots().entrySet()) {
+                yaml.set(base + "ballots." + b.getKey(), b.getValue());
+            }
+        }
+
+        for (Map.Entry<UUID, List<Double>> e : manager.snapshots().entrySet()) {
+            yaml.set("snapshots." + e.getKey(), e.getValue());
+        }
+
+        // Phase 2/3/4 manager + politics state.
+        int ci = 0;
+        for (com.argutus.factions.model.Coup c : manager.coups()) {
+            if (c.state() == com.argutus.factions.model.Coup.State.RESOLVED) {
+                continue;
+            }
+            String base = "coups." + (ci++) + ".";
+            yaml.set(base + "id", c.id().toString());
+            yaml.set(base + "faction", c.factionId().toString());
+            yaml.set(base + "plotter", c.plotter().toString());
+            yaml.set(base + "route", c.route().name());
+            yaml.set(base + "bond", c.bond());
+            yaml.set(base + "started-at", c.startedAt());
+            yaml.set(base + "state", c.state().name());
+            yaml.set(base + "discovered", c.discovered());
+            List<String> supporters = new ArrayList<>();
+            for (UUID s : c.supporters()) {
+                supporters.add(s.toString());
+            }
+            yaml.set(base + "supporters", supporters);
+        }
+        int wi = 0;
+        for (com.argutus.factions.model.CivilWar w : manager.civilWars()) {
+            String base = "civil-wars." + (wi++) + ".";
+            yaml.set(base + "id", w.id().toString());
+            yaml.set(base + "loyalist", w.loyalistId().toString());
+            yaml.set(base + "rebel", w.rebelId().toString());
+            yaml.set(base + "ends-at", w.endsAt());
+            yaml.set(base + "loyalist-hold", w.loyalistHoldMillis());
+            yaml.set(base + "rebel-hold", w.rebelHoldMillis());
+            yaml.set(base + "resolved", w.resolved());
+            yaml.set(base + "winner", w.winnerId() == null ? null : w.winnerId().toString());
+            yaml.set(base + "loser", w.loserId() == null ? null : w.loserId().toString());
+            yaml.set(base + "settlement-deadline", w.settlementDeadline());
+        }
+        for (Map.Entry<UUID, com.argutus.factions.model.Infiltrator> e : manager.infiltrators().entrySet()) {
+            String base = "infiltrators." + e.getKey() + ".";
+            yaml.set(base + "true-faction", e.getValue().trueFactionId().toString());
+            yaml.set(base + "host-faction", e.getValue().hostFactionId().toString());
+            yaml.set(base + "planted-at", e.getValue().plantedAt());
+            yaml.set(base + "exposure", e.getValue().exposure());
+        }
+        for (Map.Entry<UUID, List<Map<String, Integer>>> e : manager.compositionSnapshots().entrySet()) {
+            int di = 0;
+            for (Map<String, Integer> day : e.getValue()) {
+                for (Map.Entry<String, Integer> race : day.entrySet()) {
+                    yaml.set("composition-snapshots." + e.getKey() + "." + (di) + "." + race.getKey(), race.getValue());
+                }
+                di++;
+            }
+        }
+        for (Map.Entry<String, Long> e : manager.relationExpiries().entrySet()) {
+            yaml.set("relation-expiries." + e.getKey(), e.getValue());
+        }
+        if (manager.plugin() != null && manager.plugin().politics() != null) {
+            for (Map.Entry<UUID, Long> e : manager.plugin().politics().coupCooldowns().entrySet()) {
+                yaml.set("coup-cooldowns." + e.getKey(), e.getValue());
+            }
+            for (Map.Entry<UUID, UUID> e : manager.plugin().politics().pendingPlants().entrySet()) {
+                yaml.set("pending-plants." + e.getKey(), e.getValue().toString());
+            }
+        }
+
+        yaml.set("meta.last-upkeep-date", manager.lastUpkeepDate());
+        yaml.set("meta.last-tax-date", manager.lastTaxDate());
+
+        try {
+            yaml.save(file);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Could not save " + file, ex);
+        }
+    }
+
+    public void load(FactionManager manager) {
+        if (!file.exists()) {
+            return;
+        }
+        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
+
+        ConfigurationSection factionsSec = yaml.getConfigurationSection("factions");
+        if (factionsSec != null) {
+            for (String key : factionsSec.getKeys(false)) {
+                String base = "factions." + key + ".";
+                UUID id = UUID.fromString(key);
+                Faction f = new Faction(id,
+                        yaml.getString(base + "name", key),
+                        yaml.getString(base + "government", "monarchy"),
+                        yaml.getString(base + "title", ""),
+                        UUID.fromString(yaml.getString(base + "leader")),
+                        yaml.getLong(base + "created-at", System.currentTimeMillis()));
+                f.setDescription(yaml.getString(base + "description", ""));
+                f.treasury().setBalance(yaml.getDouble(base + "treasury", 0.0));
+                f.setTaxRate(yaml.getDouble(base + "tax-rate", 0.15));
+                f.setOpen(yaml.getBoolean(base + "open", false));
+                f.setGovChangeCooldownUntil(yaml.getLong(base + "gov-cooldown-until", 0));
+                f.setTransitionUntil(yaml.getLong(base + "transition-until", 0));
+                f.setOfflineWarnedAt(yaml.getLong(base + "offline-warned-at", 0));
+                f.setUpkeepDebtSince(yaml.getLong(base + "upkeep-debt-since", 0));
+                f.setPresidentTermEnd(yaml.getLong(base + "president-term-end", 0));
+                f.setLuckUntil(yaml.getLong(base + "luck-until", 0));
+                // Phase 2/3/4 faction state.
+                f.setDoctrineId(yaml.getString(base + "doctrine", "none"));
+                f.setDoctrineCooldownUntil(yaml.getLong(base + "doctrine-cooldown-until", 0));
+                f.setCompositionStatus(yaml.getString(base + "composition-status", "FOUNDING"));
+                f.setCompositionRace(yaml.getString(base + "composition-race", null));
+                f.setCompositionShare(yaml.getDouble(base + "composition-share", 0));
+                f.setCompositionDistinctRaces(yaml.getInt(base + "composition-distinct", 0));
+                f.setWatchEnabled(yaml.getBoolean(base + "watch-enabled", false));
+                f.setSabotageUntil(yaml.getLong(base + "sabotage-until", 0));
+                f.setDecapitatedUntil(yaml.getLong(base + "decapitated-until", 0));
+                f.setDecapitateImmuneUntil(yaml.getLong(base + "decapitate-immune-until", 0));
+                f.setAlertImmuneUntil(yaml.getLong(base + "alert-immune-until", 0));
+                f.setInciteUntil(yaml.getLong(base + "incite-until", 0));
+                f.setInstabilityUntil(yaml.getLong(base + "instability-until", 0));
+                String deputy = yaml.getString(base + "deputy", null);
+                if (deputy != null) {
+                    f.setDeputy(UUID.fromString(deputy));
+                }
+                f.setRotationIndex(yaml.getInt(base + "rotation-index", 0));
+                for (String member : yaml.getStringList(base + "council")) {
+                    f.council().add(UUID.fromString(member));
+                }
+                f.setAltarClaim(yaml.getString(base + "altar-claim", null));
+                f.setCursedAltarClaim(yaml.getString(base + "cursed-altar-claim", null));
+                f.setRiteUntil(yaml.getLong(base + "rite-until", 0));
+                f.setCursedActive(yaml.getBoolean(base + "cursed-active", false));
+                ConfigurationSection fiefSec = yaml.getConfigurationSection(base + "fief-funds");
+                if (fiefSec != null) {
+                    for (String k : fiefSec.getKeys(false)) {
+                        f.fiefFunds().put(UUID.fromString(k), yaml.getDouble(base + "fief-funds." + k, 0));
+                    }
+                }
+                ConfigurationSection lordsSec = yaml.getConfigurationSection(base + "claim-lords");
+                if (lordsSec != null) {
+                    for (String k : lordsSec.getKeys(false)) {
+                        f.claimLords().put(k.replace(";", ":"),
+                                UUID.fromString(yaml.getString(base + "claim-lords." + k)));
+                    }
+                }
+                ConfigurationSection traitorSec = yaml.getConfigurationSection(base + "traitors");
+                if (traitorSec != null) {
+                    for (String k : traitorSec.getKeys(false)) {
+                        f.traitors().put(UUID.fromString(k), yaml.getLong(base + "traitors." + k, 0));
+                    }
+                }
+                ConfigurationSection noRejoinSec = yaml.getConfigurationSection(base + "no-rejoin");
+                if (noRejoinSec != null) {
+                    for (String k : noRejoinSec.getKeys(false)) {
+                        f.noRejoin().put(UUID.fromString(k), yaml.getLong(base + "no-rejoin." + k, 0));
+                    }
+                }
+                f.setCivilWarImmuneUntil(yaml.getLong(base + "civil-war-immune-until", 0));
+                f.setPeaceSince(yaml.getLong(base + "peace-since", f.createdAt()));
+                f.setOverclaimCooldownUntil(yaml.getLong(base + "overclaim-cooldown-until", 0));
+                ConfigurationSection spySec = yaml.getConfigurationSection(base + "spy-cooldowns");
+                if (spySec != null) {
+                    for (String k : spySec.getKeys(false)) {
+                        f.spyCooldowns().put(k.replace(";", ":"), yaml.getLong(base + "spy-cooldowns." + k, 0));
+                    }
+                }
+                for (String member : yaml.getStringList(base + "taxed-this-cycle")) {
+                    f.taxedThisCycle().add(UUID.fromString(member));
+                }
+                // Restore president spend tracking through the public recorder API shape.
+                String spendDay = yaml.getString(base + "president-spend-day", "");
+                double spendToday = yaml.getDouble(base + "president-spend-today", 0.0);
+                if (!spendDay.isEmpty() && spendToday > 0) {
+                    f.recordPresidentSpend(spendDay, spendToday);
+                }
+                if (yaml.contains(base + "home.world")) {
+                    f.setHome(yaml.getString(base + "home.world"),
+                            yaml.getDouble(base + "home.x"), yaml.getDouble(base + "home.y"),
+                            yaml.getDouble(base + "home.z"),
+                            (float) yaml.getDouble(base + "home.yaw"), (float) yaml.getDouble(base + "home.pitch"));
+                }
+                ConfigurationSection membersSec = yaml.getConfigurationSection(base + "members");
+                if (membersSec != null) {
+                    for (String mKey : membersSec.getKeys(false)) {
+                        UUID memberId = UUID.fromString(mKey);
+                        Faction.MemberData data = new Faction.MemberData(
+                                Rank.fromName(yaml.getString(base + "members." + mKey + ".rank", "MEMBER")),
+                                yaml.getLong(base + "members." + mKey + ".joined-at", System.currentTimeMillis()));
+                        data.lifetimeContribution = yaml.getDouble(base + "members." + mKey + ".contribution", 0.0);
+                        f.members().put(memberId, data);
+                    }
+                }
+                for (String claim : yaml.getStringList(base + "claims")) {
+                    f.claims().add(claim);
+                }
+                ConfigurationSection timesSec = yaml.getConfigurationSection(base + "claim-times");
+                if (timesSec != null) {
+                    for (String tKey : timesSec.getKeys(false)) {
+                        f.claimTimes().put(tKey.replace(";", ":"), yaml.getLong(base + "claim-times." + tKey, 0));
+                    }
+                }
+                manager.registerLoaded(f);
+            }
+        }
+
+        ConfigurationSection relSec = yaml.getConfigurationSection("relations");
+        if (relSec != null) {
+            for (String key : relSec.getKeys(false)) {
+                manager.relations().put(key, Relation.fromName(yaml.getString("relations." + key)));
+            }
+        }
+        ConfigurationSection warSec = yaml.getConfigurationSection("wars");
+        if (warSec != null) {
+            for (String key : warSec.getKeys(false)) {
+                FactionManager.WarData war = new FactionManager.WarData();
+                war.since = yaml.getLong("wars." + key + ".since", System.currentTimeMillis());
+                war.lastAction = yaml.getLong("wars." + key + ".last-action", war.since);
+                manager.wars().put(key, war);
+            }
+        }
+        ConfigurationSection voteSec = yaml.getConfigurationSection("votes");
+        if (voteSec != null) {
+            for (String key : voteSec.getKeys(false)) {
+                String base = "votes." + key + ".";
+                Vote v = new Vote(UUID.fromString(yaml.getString(base + "id")),
+                        UUID.fromString(yaml.getString(base + "faction")),
+                        Vote.Type.valueOf(yaml.getString(base + "type", "TAX")),
+                        UUID.fromString(yaml.getString(base + "proposer")),
+                        yaml.getString(base + "payload", ""),
+                        yaml.getString(base + "description", ""),
+                        yaml.getLong(base + "ends-at", 0));
+                ConfigurationSection ballots = yaml.getConfigurationSection(base + "ballots");
+                if (ballots != null) {
+                    for (String bKey : ballots.getKeys(false)) {
+                        v.ballots().put(UUID.fromString(bKey), yaml.getBoolean(base + "ballots." + bKey));
+                    }
+                }
+                v.setRequiredYesFraction(yaml.getDouble(base + "required-fraction", 0.5));
+                for (String u : yaml.getStringList(base + "eligible")) {
+                    v.eligibleVoters().add(UUID.fromString(u));
+                }
+                manager.votes().add(v);
+            }
+        }
+        ConfigurationSection coupSec = yaml.getConfigurationSection("coups");
+        if (coupSec != null) {
+            for (String key : coupSec.getKeys(false)) {
+                String base = "coups." + key + ".";
+                com.argutus.factions.model.Coup c = new com.argutus.factions.model.Coup(
+                        UUID.fromString(yaml.getString(base + "id")),
+                        UUID.fromString(yaml.getString(base + "faction")),
+                        UUID.fromString(yaml.getString(base + "plotter")),
+                        com.argutus.factions.model.Coup.Route.valueOf(yaml.getString(base + "route", "PALACE")),
+                        yaml.getDouble(base + "bond", 0),
+                        yaml.getLong(base + "started-at", System.currentTimeMillis()));
+                c.setState(com.argutus.factions.model.Coup.State.valueOf(yaml.getString(base + "state", "GATHERING")));
+                c.setDiscovered(yaml.getBoolean(base + "discovered", false));
+                for (String s : yaml.getStringList(base + "supporters")) {
+                    c.supporters().add(UUID.fromString(s));
+                }
+                manager.coups().add(c);
+            }
+        }
+        ConfigurationSection cwSec = yaml.getConfigurationSection("civil-wars");
+        if (cwSec != null) {
+            for (String key : cwSec.getKeys(false)) {
+                String base = "civil-wars." + key + ".";
+                com.argutus.factions.model.CivilWar w = new com.argutus.factions.model.CivilWar(
+                        UUID.fromString(yaml.getString(base + "id")),
+                        UUID.fromString(yaml.getString(base + "loyalist")),
+                        UUID.fromString(yaml.getString(base + "rebel")),
+                        yaml.getLong(base + "ends-at", 0));
+                w.setLoyalistHoldMillis(yaml.getLong(base + "loyalist-hold", 0));
+                w.setRebelHoldMillis(yaml.getLong(base + "rebel-hold", 0));
+                w.setResolved(yaml.getBoolean(base + "resolved", false));
+                String winner = yaml.getString(base + "winner", null);
+                String loser = yaml.getString(base + "loser", null);
+                if (winner != null) {
+                    w.setWinnerId(UUID.fromString(winner));
+                }
+                if (loser != null) {
+                    w.setLoserId(UUID.fromString(loser));
+                }
+                w.setSettlementDeadline(yaml.getLong(base + "settlement-deadline", 0));
+                manager.civilWars().add(w);
+            }
+        }
+        ConfigurationSection infSec = yaml.getConfigurationSection("infiltrators");
+        if (infSec != null) {
+            for (String key : infSec.getKeys(false)) {
+                String base = "infiltrators." + key + ".";
+                com.argutus.factions.model.Infiltrator inf = new com.argutus.factions.model.Infiltrator(
+                        UUID.fromString(key),
+                        UUID.fromString(yaml.getString(base + "true-faction")),
+                        UUID.fromString(yaml.getString(base + "host-faction")),
+                        yaml.getLong(base + "planted-at", System.currentTimeMillis()));
+                inf.setExposure(yaml.getInt(base + "exposure", 0));
+                manager.infiltrators().put(inf.agent(), inf);
+            }
+        }
+        ConfigurationSection compSec = yaml.getConfigurationSection("composition-snapshots");
+        if (compSec != null) {
+            for (String factionKey : compSec.getKeys(false)) {
+                ConfigurationSection daysSec = compSec.getConfigurationSection(factionKey);
+                if (daysSec == null) {
+                    continue;
+                }
+                List<Map<String, Integer>> days = new ArrayList<>();
+                List<String> dayKeys = new ArrayList<>(daysSec.getKeys(false));
+                dayKeys.sort(java.util.Comparator.comparingInt(Integer::parseInt));
+                for (String dayKey : dayKeys) {
+                    ConfigurationSection races = daysSec.getConfigurationSection(dayKey);
+                    if (races == null) {
+                        continue;
+                    }
+                    Map<String, Integer> day = new java.util.LinkedHashMap<>();
+                    for (String race : races.getKeys(false)) {
+                        day.put(race, races.getInt(race, 0));
+                    }
+                    days.add(day);
+                }
+                manager.compositionSnapshots().put(UUID.fromString(factionKey), days);
+            }
+        }
+        ConfigurationSection expirySec = yaml.getConfigurationSection("relation-expiries");
+        if (expirySec != null) {
+            for (String key : expirySec.getKeys(false)) {
+                manager.relationExpiries().put(key, yaml.getLong("relation-expiries." + key, 0));
+            }
+        }
+        // Politics state loads lazily: the store runs before PoliticsEngine exists,
+        // so stash coup cooldowns / pending plants on the manager via the plugin later.
+        ConfigurationSection ccSec = yaml.getConfigurationSection("coup-cooldowns");
+        if (ccSec != null) {
+            for (String key : ccSec.getKeys(false)) {
+                pendingCoupCooldowns.put(UUID.fromString(key), yaml.getLong("coup-cooldowns." + key, 0));
+            }
+        }
+        ConfigurationSection ppSec = yaml.getConfigurationSection("pending-plants");
+        if (ppSec != null) {
+            for (String key : ppSec.getKeys(false)) {
+                pendingPlants.put(UUID.fromString(key), UUID.fromString(yaml.getString("pending-plants." + key)));
+            }
+        }
+        ConfigurationSection snapSec = yaml.getConfigurationSection("snapshots");
+        if (snapSec != null) {
+            for (String key : snapSec.getKeys(false)) {
+                manager.snapshots().put(UUID.fromString(key), yaml.getDoubleList("snapshots." + key));
+            }
+        }
+        manager.setLastUpkeepDate(yaml.getString("meta.last-upkeep-date", ""));
+        manager.setLastTaxDate(yaml.getString("meta.last-tax-date", ""));
+    }
+}

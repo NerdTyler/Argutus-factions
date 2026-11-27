@@ -1,0 +1,217 @@
+# ArgutusFactions - every number from SPEC.md lives here (Phases 1-4).
+timezone: "America/Detroit"
+upkeep-time: "04:00"          # daily upkeep + balance snapshots (local time)
+tax-day: "SUNDAY"             # weekly tax collection day
+tax-time: "04:00"
+
+member-cap-base: 25
+
+land:
+  claim-base: 10
+  claim-per-member: 5
+  claim-cost: 50
+  contiguity-required: true
+  upkeep-tier1-chunks: 20     # chunks 1..20
+  upkeep-tier1-rate: 2
+  upkeep-tier2-chunks: 40     # chunks 21..40
+  upkeep-tier2-rate: 5
+  upkeep-tier3-rate: 10       # chunks 41+
+  upkeep-grace-hours: 24
+
+tax:
+  floor: 250
+  recruit-factor: 0.5
+  offline-min-members: 5
+  offline-min-claims: 30
+  offline-warning-days: 3
+
+respawn:
+  faction-home-fee: 25
+  factionless-fee: 50
+
+government-change:
+  cost: 500
+  cooldown-days: 7
+  transition-hours: 24
+  title-change-cost: 100
+
+protection:
+  explosions-damage-claims: false
+  pvp-in-claims: "enemy-only"   # enemy-only | always | never
+
+war:
+  lapse-days: 7
+  truce-max-days-warband: 3
+
+# Doctrines (flavor layer): one per faction, change cost + cooldown.
+doctrines:
+  change-cost: 250
+  change-cooldown-days: 7
+
+# Coups (Phase 2).
+coups:
+  min-members: 4
+  bond: 250
+  tenure-days: 7
+  cooldown-days: 14
+  leader-offline-days: 3
+  confidence-vote-hours: 24
+  instability-days: 3
+  traitor-days: 7
+  exile-norejoin-days: 14
+
+# Espionage & the Watch (Phase 2). Costs/chances default to the SPEC table;
+# per-action overrides below win over the enum defaults when present.
+espionage:
+  watch-daily-cost: 25
+  watch-defence: 20
+  steal-cap: 1000
+  sabotage-days: 3
+  incite-days: 7
+  decapitate-target-percent: 0.05
+  decapitate-immunity-days: 7
+  alert-immunity-hours: 48
+  cost-recon: 100
+  cost-map: 150
+  cost-steal: 150
+  cost-sabotage: 300
+  cost-incite: 400
+  cost-decapitate: 500
+
+# Infiltrators (Phase 3).
+infiltrators:
+  exposure-per-report: 20
+
+# Civil wars (Phase 3).
+civil-war:
+  duration-hours: 72
+  hold-minutes: 60
+  settlement-hours: 24
+  winner-immunity-days: 14
+
+# Raiding / overclaim (Phase 4).
+raiding:
+  break-in-enemy-claims: true
+  overclaim-cost: 100
+  overclaim-cooldown-hours: 24
+
+# Collective shared chests (read by CollectiveModule + ProtectionListener).
+collective:
+  shared-chests: true
+
+governments:
+  monarchy:
+    tax-min: 0.0
+    tax-max: 0.30
+    tax-default: 0.15
+    upkeep-multiplier: 0.75
+    claim-multiplier: 1.20
+    mint-bonus: 0.10
+    regency-days: 7
+    regency-upkeep-multiplier: 1.25
+    crown-cost: 1000
+    titles: [Kingdom, Empire, Principality, Sultanate]
+  republic:
+    tax-min: 0.0
+    tax-max: 0.20
+    tax-default: 0.15
+    claim-flat-bonus: 10
+    member-cap-bonus: 5
+    xp-bonus: 0.10
+    president-term-days: 14
+    president-solo-spend-per-day: 250
+    vote-spend-threshold: 250
+    vote-window-hours: 24
+    luck-hours-after-tax-vote: 24
+    titles: [Republic, Federation, Commonwealth, Free Cities]
+  theocracy:
+    tax-rate: 0.10
+    upkeep-multiplier: 0.85
+    espionage-defence: 10
+    altar-block: "GLOWSTONE"
+    cursed-altar-block: "SOUL_LANTERN"
+    altar-radius: 16
+    war-vote-hours: 1
+    desecration-cost: 666
+    rite-days: 7
+    titles: [Theocracy, Holy Order, Temple State, Diocese]
+  oligarchy:
+    tax-min: 0.0
+    tax-max: 0.12
+    tax-default: 0.05
+    upkeep-multiplier: 0.90
+    spy-attack-bonus: 10
+    board-size: 3
+    join-fee: 100
+    interest-rate: 0.02
+    interest-cap: 100
+    insolvent-floor: 500
+    founding-grace-days: 7
+    dividend-amount: 25
+    dividend-treasury-threshold: 5000
+    levy-fallback-bonus: 0.03
+    board-vote-hours: 1
+    titles: [Oligarchy, Plutocracy, Syndicate, Consortium]
+  warband:
+    tax-rate: 0.0
+    tribute-percent: 0.15
+    free-upkeep-chunks: 15
+    melee-bonus: 0.10
+    bounty-percent: 0.05
+    titles: [Warband, Horde, Clan, Host]
+  collective:
+    tax-rate: 0.40
+    upkeep-multiplier: 0.90
+    member-cap-bonus: 5
+    dividend-reserve: 1000
+    dividend-tenure-days: 7
+    hunger-drain-factor: 0.8
+    titles: [Collective, Commune, Cooperative, Union]
+  fascist:
+    tax-min: 0.10
+    tax-max: 0.25
+    tax-default: 0.18
+    upkeep-multiplier: 0.85
+    espionage-defence: 25
+    mobilisation-bonus: 0.05
+    ah-sanction-points: 5
+    high-tax-threshold: 0.20
+    deputy-succession-days: 7
+    titles: [National State, Directorate, Regime, Imperium]
+  junta:
+    tax-rate: 0.15
+    war-tax-rate: 0.25
+    war-upkeep-multiplier: 0.80
+    garrison-reduction: 0.10
+    decay-days: 14
+    economy-penalty: 0.05
+    espionage-defence: 15
+    no-confidence-percent: 30
+    titles: [Command, Protectorate, Junta, Directorate]
+  anarchist:
+    claim-per-member: 3
+    upkeep-multiplier: 0.75
+    upkeep-grace-hours: 12
+    espionage-defence: -25
+    xp-bonus: 0.10
+    truce-max-hours: 24
+    kick-vote-fraction: 0.75
+    titles: [Commune, Free Territory, Syndicate, Association]
+  feudal:
+    tax-rate: 0.10
+    fief-upkeep-multiplier: 0.85
+    upward-share: 0.30
+    lord-claim-bonus: 15
+    titles: [Pact, Realm, Marches, Crownlands]
+  technocracy:
+    tax-min: 0.0
+    tax-max: 0.20
+    tax-default: 0.10
+    upkeep-multiplier: 0.90
+    espionage-defence: 10
+    council-size: 3
+    tenure-days: 7
+    skills-xp-bonus: 0.15
+    council-vote-hours: 1
+    incompetence-average-level: 100
+    titles: [Technocracy, Directorate, Institute, Combine]

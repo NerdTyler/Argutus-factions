@@ -1,0 +1,24 @@
+name: ArgutusFactions
+version: 1.0.0
+main: com.argutus.factions.ArgutusFactions
+api-version: '1.21'
+author: Gord (for Argutus Gaming)
+description: House factions plugin - governments (Monarchy, Republic, Warband in Phase 1), weekly taxes, chunk claims, treasury, diplomacy.
+depend: [Vault]
+softdepend: [ArgutusCore, ArgutusRaces]
+commands:
+  f:
+    description: ArgutusFactions - all faction commands
+    usage: /f help
+    permission: argutusfactions.use
+  faction:
+    description: Alias for /f
+    usage: /faction help
+    permission: argutusfactions.use
+permissions:
+  argutusfactions.use:
+    description: Use /f commands
+    default: true
+  argutusfactions.admin:
+    description: Admin commands (/f admin reload, setgov, disband, bypass)
+    default: op

@@ -1,0 +1,88 @@
+# ArgutusFactions Phase 1 - every number from SPEC.md lives here.
+timezone: "America/Detroit"
+upkeep-time: "04:00"          # daily upkeep + balance snapshots (local time)
+tax-day: "SUNDAY"             # weekly tax collection day
+tax-time: "04:00"
+
+member-cap-base: 25
+
+land:
+  claim-base: 10
+  claim-per-member: 5
+  claim-cost: 50
+  contiguity-required: true
+  upkeep-tier1-chunks: 20     # chunks 1..20
+  upkeep-tier1-rate: 2
+  upkeep-tier2-chunks: 40     # chunks 21..40
+  upkeep-tier2-rate: 5
+  upkeep-tier3-rate: 10       # chunks 41+
+  upkeep-grace-hours: 24
+
+tax:
+  floor: 250
+  recruit-factor: 0.5
+  offline-min-members: 5
+  offline-min-claims: 30
+  offline-warning-days: 3
+
+respawn:
+  faction-home-fee: 25
+  factionless-fee: 50
+
+government-change:
+  cost: 500
+  cooldown-days: 7
+  transition-hours: 24
+  title-change-cost: 100
+
+protection:
+  explosions-damage-claims: false
+  pvp-in-claims: "enemy-only"   # enemy-only | always | never
+
+war:
+  lapse-days: 7
+  truce-max-days-warband: 3
+
+governments:
+  monarchy:
+    tax-min: 0.0
+    tax-max: 0.30
+    tax-default: 0.15
+    upkeep-multiplier: 0.75
+    claim-multiplier: 1.20
+    mint-bonus: 0.10
+    regency-days: 7
+    regency-upkeep-multiplier: 1.25
+    crown-cost: 1000
+    titles: [Kingdom, Empire, Principality, Sultanate]
+  republic:
+    tax-min: 0.0
+    tax-max: 0.20
+    tax-default: 0.15
+    claim-flat-bonus: 10
+    member-cap-bonus: 5
+    xp-bonus: 0.10
+    president-term-days: 14
+    president-solo-spend-per-day: 250
+    vote-spend-threshold: 250
+    vote-window-hours: 24
+    luck-hours-after-tax-vote: 24
+    titles: [Republic, Federation, Commonwealth, Free Cities]
+  warband:
+    tax-rate: 0.0
+    tribute-percent: 0.15
+    free-upkeep-chunks: 15
+    melee-bonus: 0.10
+    bounty-percent: 0.05
+    titles: [Warband, Horde, Clan, Host]
+
+# Governments listed in the creation menu but NOT selectable in Phase 1.
+future-governments:
+  - "Theocracy - coming in Phase 2"
+  - "Merchant Oligarchy - coming in Phase 2"
+  - "Collective - coming in Phase 2"
+  - "Fascist Regime - coming in Phase 2"
+  - "Military Dictatorship - coming in Phase 2"
+  - "Anarchist Free Association - coming in Phase 3"
+  - "Feudal Pact - coming in Phase 3"
+  - "Technocracy - coming in Phase 3"
