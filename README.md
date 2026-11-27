@@ -17,8 +17,11 @@ its wars and politics play out.
 
 ## Versions
 
-- **1.1.0** — current release (Phases 1–4: governments, taxes, coups,
-  espionage, doctrines, civil wars).
+- **1.3.0 / 1.3.0-hybrid1** — current release: religious wars (ArgutusFaith
+  integration — war types, casus belli gate, Call to the Faithful, war score,
+  religious settlements, religious-war annexation limit). See SPEC.md.
+- **1.1.0** — Phases 1–4: governments, taxes, coups,
+  espionage, doctrines, civil wars.
   - `plugin-hybrid-1.21.1/` — hybrid 1.21.1 build (Youer, NeoForge + Bukkit)
   - `plugin-vanilla-build/` — Paper 26.3 build
   - `plugin/` — original Paper tree

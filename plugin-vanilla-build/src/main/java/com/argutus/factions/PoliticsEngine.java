@@ -1180,6 +1180,21 @@ public final class PoliticsEngine {
             return "Overclaim blocked: needs an active war, a non-home enemy claim adjacent to your land, "
                     + "the enemy above 1 claim, and your overclaim cooldown ready.";
         }
+        // Religious-war annexation limit (§F11.6): a purely RELIGIOUS war does not annex land
+        // unless ArgutusFaith says the claim is a holy site or co-religionist-majority.
+        // When ArgutusFaith does not implement those probes (v1), the safe default is refusal.
+        FactionManager.WarData warData = manager.warData(mine, owner);
+        if (warData != null && warData.isReligiousOnly()) {
+            String[] kp = key.split(":");
+            int cx = Integer.parseInt(kp[1]), cz = Integer.parseInt(kp[2]);
+            Boolean holy = manager.faithHook().isHolySiteClaim(warData.faithId, cx, cz, kp[0]);
+            Boolean co = manager.faithHook().isCoReligionistMajorityClaim(warData.faithId, owner.id());
+            if (!com.argutus.factions.logic.ReligiousWarMath.annexAllowed(warData.types,
+                    Boolean.TRUE.equals(holy), Boolean.TRUE.equals(co))) {
+                return "Religious wars do not annex land: overclaim is refused in a religious-only war "
+                        + "(only holy-site or co-religionist-majority claims may change hands).";
+            }
+        }
         double cost = cfg().getDouble("raiding.overclaim-cost", 100);
         if (!mine.treasury().withdraw(cost)) {
             return "The treasury cannot afford the " + FactionManager.money(cost) + " overclaim.";

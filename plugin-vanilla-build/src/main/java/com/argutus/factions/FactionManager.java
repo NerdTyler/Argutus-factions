@@ -6,8 +6,10 @@ import com.argutus.factions.gov.JuntaModule;
 import com.argutus.factions.gov.MonarchyModule;
 import com.argutus.factions.gov.RepublicModule;
 import com.argutus.factions.hook.FactionEvents;
+import com.argutus.factions.hook.FaithHook;
 import com.argutus.factions.hook.RacesHook;
 import com.argutus.factions.hook.SkillsHook;
+import com.argutus.factions.logic.ClaimCost;
 import com.argutus.factions.logic.CompositionMath;
 import com.argutus.factions.logic.DoctrineEffects;
 import com.argutus.factions.logic.TaxMath;
@@ -41,9 +43,35 @@ import java.util.UUID;
 /** Owns all live faction state and the daily/weekly engines (upkeep, snapshots, tax, wars, votes). */
 public final class FactionManager {
 
+    /**
+     * One war between a pair of factions. Pair-key convention: the key is the two
+     * faction ids sorted as strings joined by '|' — scoreA always belongs to the
+     * faction whose id sorts FIRST in the key, scoreB to the other.
+     * types is a comma-joined set (TERRITORIAL, RELIGIOUS); old saves load with
+     * the TERRITORIAL default.
+     */
     public static final class WarData {
         public long since;
         public long lastAction;
+        public String types = "TERRITORIAL";
+        public String faithId = "";
+        public boolean callOpen;
+        public double scoreA;
+        public double scoreB;
+        public String appliedTerms = "";
+        public long endedAt;
+
+        public boolean hasType(String t) { return com.argutus.factions.logic.ReligiousWarMath.hasType(types, t); }
+        public void addType(String t) { types = com.argutus.factions.logic.ReligiousWarMath.addType(types, t); }
+        public boolean isReligious() { return hasType("RELIGIOUS"); }
+        public boolean isReligiousOnly() { return isReligious() && !hasType("TERRITORIAL"); }
+        public boolean hasAppliedTerm(String t) { return com.argutus.factions.logic.ReligiousWarMath.hasType(appliedTerms, t); }
+        public void addAppliedTerm(String t) { appliedTerms = com.argutus.factions.logic.ReligiousWarMath.addType(appliedTerms, t); }
+        /** This faction's war score under the pair-key convention (A = first-sorted id). */
+        public double scoreFor(String pairKey, UUID factionId) {
+            String first = pairKey.split("\\|")[0];
+            return factionId.toString().equals(first) ? scoreA : scoreB;
+        }
     }
 
     public static final class Invite {
@@ -94,6 +122,9 @@ public final class FactionManager {
     // ---------- Phase 2/3/4 state ----------
     private final RacesHook racesHook;
     private final SkillsHook skillsHook;
+    private final FaithHook faithHook;
+    /** Pending religious-war declarations awaiting a passed WAR vote: faction id -> "faithId|dual". */
+    private final Map<UUID, String> pendingReligiousWars = new HashMap<>();
     private final List<Coup> coups = new ArrayList<>();
     private final List<CivilWar> civilWars = new ArrayList<>();
     private final Map<UUID, Infiltrator> infiltrators = new HashMap<>();
@@ -108,11 +139,41 @@ public final class FactionManager {
         this.store = store;
         this.racesHook = new RacesHook(plugin.getLogger());
         this.skillsHook = new SkillsHook(plugin.getLogger());
+        this.faithHook = new FaithHook(plugin.getLogger());
     }
 
     public ArgutusFactions plugin() { return plugin; }
     public RacesHook racesHook() { return racesHook; }
     public SkillsHook skillsHook() { return skillsHook; }
+    public FaithHook faithHook() { return faithHook; }
+    public WarData warData(Faction a, Faction b) { return a == null || b == null ? null : wars.get(pairKey(a.id(), b.id())); }
+
+    public void setPendingReligiousWar(UUID factionId, String faithId, boolean dual) {
+        pendingReligiousWars.put(factionId, (faithId == null ? "" : faithId) + "|" + dual);
+    }
+    /** Removes and returns the pending religious-war entry for a faction ("faithId|dual"), or null. */
+    public String consumePendingReligiousWar(UUID factionId) { return pendingReligiousWars.remove(factionId); }
+    public void clearPendingReligiousWar(UUID factionId) { pendingReligiousWars.remove(factionId); }
+
+    /** Total treasury charge for a religious declaration (declare cost + Call to the Faithful cost). */
+    public double religiousDeclarationTotal(Faction f) {
+        boolean theocracy = "theocracy".equals(f.governmentId());
+        double declare = com.argutus.factions.logic.ReligiousWarMath.declareCost(
+                plugin.getConfig().getDouble("war.religious-declare-cost", 250), theocracy,
+                plugin.getConfig().getDouble("war.religious-theocracy-cost-multiplier", 0.5));
+        double call = theocracy ? 0.0 : plugin.getConfig().getDouble("war.call-to-the-faithful-cost", 250);
+        return declare + call;
+    }
+
+    /** War score API: points credited to the scorer faction (a UUID of faction a or b). Religious wars only in practice. */
+    public void addWarScore(UUID a, UUID b, UUID scorer, double points) {
+        String key = pairKey(a, b);
+        WarData war = wars.get(key);
+        if (war == null || scorer == null) return;
+        if (scorer.toString().equals(key.split("\\|")[0])) war.scoreA += points; else war.scoreB += points;
+        war.lastAction = System.currentTimeMillis();
+        save();
+    }
     public List<Coup> coups() { return coups; }
     public List<CivilWar> civilWars() { return civilWars; }
     public Map<UUID, Infiltrator> infiltrators() { return infiltrators; }
@@ -439,6 +500,230 @@ public final class FactionManager {
     }
 
     // ---------- faction lifecycle ----------
+    // ---------- v1.4.0: succession + constitution ----------
+
+    private int successionCfg(String key, int def) {
+        return plugin.getConfig().getInt("succession." + key, def);
+    }
+
+    private String todayKey() {
+        return LocalDate.now(java.time.ZoneId.of(
+                plugin.getConfig().getString("timezone", "America/Detroit"))).toString();
+    }
+
+    /** Record leader activity (join / any /f command / chat). Cheap; saves are periodic. */
+    public void touchLeaderActivity(UUID player) {
+        Faction f = factionOf(player);
+        if (f != null && f.leader().equals(player)) {
+            f.setLastLeaderActivity(System.currentTimeMillis());
+            if (f.successionNoticeSent() && f.interimSince() == 0) {
+                f.setSuccessionNoticeSent(false);
+            }
+        }
+    }
+
+    /** One-time migration on enable: constitutions for existing factions + activity grace. */
+    public void migrateConstitutionsAndSuccession() {
+        long now = System.currentTimeMillis();
+        boolean changed = false;
+        for (Faction f : factions.values()) {
+            if (f.constitution() == null) {
+                var c = com.argutus.factions.logic.ConstitutionText.generate(
+                        f.governmentId(), com.argutus.factions.model.Constitution.AdoptedVia.MIGRATION, now);
+                c.setReviewPending(true);
+                f.setConstitution(c);
+                plugin.getLogger().info("Constitution migrated for " + f.name() + " (" + c.docKind()
+                        + ", via MIGRATION, review pending). Gates do not change until Justice/Phase 9 consume the articles.");
+                changed = true;
+            }
+            if (f.lastLeaderActivity() <= 0) {
+                // Grace from the upgrade: the absence clock starts now, never retroactively.
+                f.setLastLeaderActivity(now);
+                changed = true;
+            }
+        }
+        if (changed) save();
+    }
+
+    public com.argutus.factions.model.Constitution generateConstitution(
+            Faction f, com.argutus.factions.model.Constitution.AdoptedVia via) {
+        var c = com.argutus.factions.logic.ConstitutionText.generate(f.governmentId(), via,
+                System.currentTimeMillis());
+        f.setConstitution(c);
+        return c;
+    }
+
+    /** Senior officer: longest-serving OFFICER (tiebreak earliest join), else longest-serving member, excluding the leader. */
+    public UUID seniorOfficer(Faction f) {
+        UUID best = null; long bestJoined = Long.MAX_VALUE;
+        for (Map.Entry<UUID, Faction.MemberData> e : f.members().entrySet()) {
+            if (e.getKey().equals(f.leader()) || e.getValue().rank != Rank.OFFICER) continue;
+            if (e.getValue().joinedAt < bestJoined) { bestJoined = e.getValue().joinedAt; best = e.getKey(); }
+        }
+        if (best != null) return best;
+        for (Map.Entry<UUID, Faction.MemberData> e : f.members().entrySet()) {
+            if (e.getKey().equals(f.leader())) continue;
+            if (e.getValue().joinedAt < bestJoined) { bestJoined = e.getValue().joinedAt; best = e.getKey(); }
+        }
+        return best;
+    }
+
+    /** Second-in-command: the Fascist deputy if set and still a member, else the highest-ranked officer (earliest join). */
+    public UUID secondInCommand(Faction f) {
+        if (f.deputy() != null && f.members().containsKey(f.deputy()) && !f.deputy().equals(f.leader())) {
+            return f.deputy();
+        }
+        return seniorOfficer(f);
+    }
+
+    /** Interim treasury cap: may this spend happen today under the officer council? */
+    public boolean interimSpendAllowed(Faction f, double amount) {
+        if (f.interimSince() == 0) return true;
+        double cap = plugin.getConfig().getDouble("succession.interim-treasury-cap", 200);
+        return com.argutus.factions.logic.SuccessionMath.interimAllowed(
+                "treasury-spend", amount, f.interimSpendOn(todayKey()), cap);
+    }
+
+    public void noteInterimSpend(Faction f, double amount) {
+        if (f.interimSince() > 0 && amount > 0) f.recordInterimSpend(todayKey(), amount);
+    }
+
+    /** Returning leader reclaims during the interim (before succession completes). */
+    public void onLeaderReturn(Faction f) {
+        if (f.interimSince() > 0) {
+            f.setInterimSince(0);
+            f.setSuccessionNoticeSent(false);
+            f.setSuccessionVotePending(false);
+            FactionEvents.successionReclaim(plugin, f, nameOf(f.leader()));
+            announce(f, "&aYour leader has returned - the interim officer council stands down.");
+        }
+        f.setLastLeaderActivity(System.currentTimeMillis());
+        save();
+    }
+
+    /** Hourly: succession stages + due pending amendments. */
+    public void hourlySuccessionAndAmendments() {
+        long now = System.currentTimeMillis();
+        for (Faction f : new ArrayList<>(factions.values())) {
+            // Pending constitution amendments whose delay has elapsed.
+            var c = f.constitution();
+            if (c != null && c.pendingAmendment() != null && now >= c.pendingAmendment().applyAt()) {
+                var p = c.pendingAmendment();
+                c.setPendingAmendment(null);
+                applyAmendment(f, p.article(), p.text(), p.via(), p.proposer());
+            }
+            if (f.memberCount() <= 1) continue;
+            Player leaderOnline = Bukkit.getPlayer(f.leader());
+            if (leaderOnline != null) { f.setLastLeaderActivity(now); continue; }
+            var stage = com.argutus.factions.logic.SuccessionMath.stageForMillis(
+                    f.lastLeaderActivity(), now,
+                    successionCfg("notice-days", 7), successionCfg("interim-days", 14),
+                    successionCfg("succession-days", 30));
+            switch (stage) {
+                case NOTICE -> {
+                    if (!f.successionNoticeSent()) {
+                        f.setSuccessionNoticeSent(true);
+                        FactionEvents.successionNotice(plugin, f,
+                                "Leader of " + f.name() + " inactive "
+                                        + successionCfg("notice-days", 7) + "+ days - succession notice.");
+                        for (Map.Entry<UUID, Faction.MemberData> e : f.members().entrySet()) {
+                            if (e.getValue().rank.atLeast(Rank.OFFICER)) {
+                                Player p = Bukkit.getPlayer(e.getKey());
+                                if (p != null) msg(p, "&eSuccession notice: your leader has been inactive "
+                                        + successionCfg("notice-days", 7) + "+ days. Interim council at "
+                                        + successionCfg("interim-days", 14) + " days, succession at "
+                                        + successionCfg("succession-days", 30) + ".");
+                            }
+                        }
+                        save();
+                    }
+                }
+                case INTERIM -> {
+                    if (f.interimSince() == 0) {
+                        f.setInterimSince(now);
+                        FactionEvents.successionInterim(plugin, f,
+                                "Leader of " + f.name() + " inactive " + successionCfg("interim-days", 14)
+                                        + "+ days - an interim officer council now holds capped powers.");
+                        announce(f, "&eINTERIM: your leader is absent. Officers hold capped powers "
+                                + "(no government change, no amendments, treasury capped at "
+                                + money(plugin.getConfig().getDouble("succession.interim-treasury-cap", 200)) + "/day).");
+                        save();
+                    }
+                }
+                case SUCCESSION_DUE -> executeSuccession(f, now);
+                case NONE -> { }
+            }
+        }
+    }
+
+    private void executeSuccession(Faction f, long now) {
+        if (f.successionVotePending()) return; // an election is already running
+        UUID oldLeader = f.leader();
+        // (1) Named heir first, in every government.
+        if (f.heirUuid() != null && f.members().containsKey(f.heirUuid())
+                && !f.heirUuid().equals(oldLeader)) {
+            completeSuccession(f, f.heirUuid(), "HEIR");
+            return;
+        }
+        var rule = com.argutus.factions.logic.SuccessionMath.fallbackRule(f.governmentId());
+        switch (rule) {
+            case ELECTION -> {
+                UUID candidate = seniorOfficer(f);
+                if (candidate == null) return;
+                if (activeVoteFor(f) != null) return;
+                f.setSuccessionVotePending(true);
+                Vote v = startVote(f, Vote.Type.ELECTION, candidate, candidate.toString(),
+                        "Succession election: elect " + nameOf(candidate) + " as leader (leader absent "
+                                + successionCfg("succession-days", 30) + "+ days)",
+                        24L * 60 * 60 * 1000);
+                v.eligibleVoters().addAll(f.members().keySet());
+                plugin.getLogger().info("Succession election started in " + f.name()
+                        + " for " + nameOf(candidate) + " (existing Vote machinery, ELECTION type).");
+                save();
+            }
+            case HEIR_CHAIN -> { UUID s = seniorOfficer(f); if (s != null) completeSuccession(f, s, "HEIR_CHAIN"); }
+            case SECOND -> { UUID s = secondInCommand(f); if (s != null) completeSuccession(f, s, "SECOND"); }
+            case CHALLENGE -> { UUID s = seniorOfficer(f); if (s != null) completeSuccession(f, s, "CHALLENGE"); }
+            default -> { UUID s = seniorOfficer(f); if (s != null) completeSuccession(f, s, "SENIOR_OFFICER"); }
+        }
+    }
+
+    /** Complete a succession: ledger + history + event + leader swap. No auto-reclaim after this. */
+    public void completeSuccession(Faction f, UUID newLeader, String rule) {
+        UUID oldLeader = f.leader();
+        if (newLeader == null || newLeader.equals(oldLeader)) return;
+        String detail = switch (rule) {
+            case "HEIR" -> nameOf(newLeader) + " succeeds as named heir of " + f.name();
+            case "HEIR_CHAIN" -> nameOf(newLeader) + " succeeds by the heir chain in " + f.name();
+            case "SECOND" -> nameOf(newLeader) + " succeeds as second-in-command in " + f.name();
+            case "CHALLENGE" -> nameOf(newLeader) + " takes " + f.name() + " by challenge-right";
+            case "ELECTION" -> nameOf(newLeader) + " is elected leader of " + f.name() + " by succession vote";
+            default -> nameOf(newLeader) + " succeeds as senior officer of " + f.name();
+        };
+        f.successionHistory().add(System.currentTimeMillis() + "|" + oldLeader + "|" + newLeader + "|" + rule);
+        f.setInterimSince(0);
+        f.setSuccessionNoticeSent(false);
+        f.setSuccessionVotePending(false);
+        f.setHeirUuid(null);
+        setLeader(f, newLeader);
+        f.setLastLeaderActivity(System.currentTimeMillis());
+        FactionEvents.succession(plugin, f, nameOf(newLeader), "Succession in " + f.name() + ": " + detail);
+        announce(f, "&6SUCCESSION: &f" + detail + ".");
+        save();
+    }
+
+    /** Apply a constitution amendment now: record + event + gazette line. */
+    public void applyAmendment(Faction f, String article, String text, String via, String actorName) {
+        var c = f.constitution();
+        if (c == null) return;
+        c.amendments().add(new com.argutus.factions.model.Constitution.Amendment(
+                article, text, via, System.currentTimeMillis()));
+        FactionEvents.constitutionAmended(plugin, f, actorName, article, via);
+        plugin.getLogger().info("GAZETTE|" + f.name() + "|constitution|" + article + " amended via " + via + ": " + text);
+        announce(f, "&eConstitution amended: &f" + article + " &7(" + via + ")");
+        save();
+    }
+
     public Faction createFaction(String name, String governmentId, String title, Player founder) {
         long now = System.currentTimeMillis();
         Faction f = new Faction(UUID.randomUUID(), name, governmentId, title, founder.getUniqueId(), now);
@@ -459,8 +744,12 @@ public final class FactionManager {
         if ("republic".equals(governmentId) && gov instanceof RepublicModule republic) {
             f.setPresidentTermEnd(now + republic.presidentTermDays() * 24L * 60 * 60 * 1000);
         }
+        f.setLastLeaderActivity(now);
+        var constitution = generateConstitution(f, com.argutus.factions.model.Constitution.AdoptedVia.FOUNDING);
         save();
         FactionEvents.founded(plugin, f, founder.getName());
+        msg(founder, "&eYour constitution: &f" + constitution.docKind()
+                + " &7- read it with /f constitution");
         return f;
     }
 
@@ -484,6 +773,8 @@ public final class FactionManager {
             playerFaction.put(leaderId, f.id());
         }
         factions.put(f.id(), f);
+        f.setLastLeaderActivity(now);
+        generateConstitution(f, com.argutus.factions.model.Constitution.AdoptedVia.FOUNDING);
         save();
         return f;
     }
@@ -512,6 +803,7 @@ public final class FactionManager {
         relationExpiries.keySet().removeIf(k -> k.contains(f.id().toString()));
         wars.keySet().removeIf(k -> k.contains(f.id().toString()));
         votes.removeIf(v -> v.factionId().equals(f.id()));
+        pendingReligiousWars.remove(f.id());
         coups.removeIf(c -> c.factionId().equals(f.id()));
         civilWars.removeIf(w -> w.involves(f.id()));
         infiltrators.values().removeIf(inf -> inf.trueFactionId().equals(f.id()) || inf.hostFactionId().equals(f.id()));
@@ -571,11 +863,23 @@ public final class FactionManager {
                 && !f.claims().isEmpty() && !isAdjacentToOwn(f, key)) {
             return "Claims must be contiguous with your existing land.";
         }
-        double cost = plugin.getConfig().getDouble("land.claim-cost", 50);
-        boolean foundingFree = f.claims().isEmpty();
+        // Tiered claim cost (2026-11-27): cheaper while the faction is small.
+        // land.claim-cost stays as the fallback default for tier3.
+        double legacyCost = plugin.getConfig().getDouble("land.claim-cost", ClaimCost.DEFAULT_TIER3);
+        double cost = ClaimCost.costFor(f.claimCount(),
+                plugin.getConfig().getDouble("land.claim-cost-tier1", ClaimCost.DEFAULT_TIER1),
+                plugin.getConfig().getDouble("land.claim-cost-tier2", ClaimCost.DEFAULT_TIER2),
+                plugin.getConfig().getDouble("land.claim-cost-tier3", legacyCost));
+        boolean foundingFree = ClaimCost.isFoundingClaim(f.claimCount());
         if (!foundingFree && cost > 0) {
             if (f.treasury().canAfford(cost)) {
+                if (!interimSpendAllowed(f, cost)) {
+                    return "The interim officer council is capped at "
+                            + money(plugin.getConfig().getDouble("succession.interim-treasury-cap", 200))
+                            + "/day of treasury spending.";
+                }
                 f.treasury().withdraw(cost);
+                noteInterimSpend(f, cost);
                 msg(player, "Claimed for " + money(cost) + " from the faction treasury.");
             } else if (balance(player.getUniqueId()) >= cost && withdraw(player.getUniqueId(), cost)) {
                 msg(player, "Claimed for " + money(cost) + " from YOUR balance (treasury was short).");
@@ -761,18 +1065,46 @@ public final class FactionManager {
     }
 
     public void declareWar(Faction a, Faction b, String actorName) {
+        declareWar(a, b, actorName, java.util.Set.of("TERRITORIAL"), "", false);
+    }
+
+    /**
+     * Full declaration. A second declaration against a faction already at war
+     * ADDS the new type(s) to the existing WarData (dual-type war) instead of
+     * resetting it — scores, faith and applied terms survive.
+     */
+    public void declareWar(Faction a, Faction b, String actorName, java.util.Set<String> types, String faithId, boolean callOpen) {
         String key = pairKey(a.id(), b.id());
         relations.put(key, Relation.ENEMY);
         relationExpiries.remove(key);
+        long now = System.currentTimeMillis();
+        WarData existing = wars.get(key);
+        if (existing != null) {
+            for (String t : types) existing.addType(t);
+            if (faithId != null && !faithId.isEmpty()) existing.faithId = faithId;
+            existing.callOpen = existing.callOpen || callOpen;
+            existing.lastAction = now;
+            a.setPeaceSince(0);
+            b.setPeaceSince(0);
+            announce(a, "&cWar with " + b.name() + " expanded: now " + existing.types + "!");
+            announce(b, "&c" + a.name() + " expanded its war on you: now " + existing.types + "!");
+            if (existing.isReligious()) FactionEvents.religiousWarDeclared(plugin, a, b, actorName, existing.faithId);
+            save();
+            return;
+        }
         WarData war = new WarData();
-        war.since = System.currentTimeMillis();
-        war.lastAction = war.since;
+        war.since = now;
+        war.lastAction = now;
+        war.types = types.isEmpty() ? "TERRITORIAL" : String.join(",", types);
+        war.faithId = faithId == null ? "" : faithId;
+        war.callOpen = callOpen;
         wars.put(key, war);
         a.setPeaceSince(0);
         b.setPeaceSince(0);
         announce(a, "&cWar declared on " + b.name() + "!");
         announce(b, "&c" + a.name() + " has declared war on you!");
-        FactionEvents.warDeclared(plugin, a, b, actorName);
+        if (war.isReligious()) FactionEvents.religiousWarDeclared(plugin, a, b, actorName, war.faithId);
+        else FactionEvents.warDeclared(plugin, a, b, actorName);
         save();
     }
 
@@ -825,6 +1157,15 @@ public final class FactionManager {
                 + " &7(" + v.yesCount() + " yes / " + v.noCount() + " no)");
         if (passed) {
             executeVote(f, v);
+        } else if (v.type() == Vote.Type.ELECTION && f.successionVotePending()) {
+            // Succession election failed to elect: fall back to the senior officer.
+            f.setSuccessionVotePending(false);
+            UUID fallback = seniorOfficer(f);
+            if (fallback != null) {
+                plugin.getLogger().info("Succession election in " + f.name()
+                        + " failed - falling back to senior officer " + nameOf(fallback) + ".");
+                completeSuccession(f, fallback, "SENIOR_OFFICER");
+            }
         } else if (v.type() == Vote.Type.CONFIDENCE && plugin.politics() != null) {
             plugin.politics().onConfidenceFailed(f, UUID.fromString(v.payload()));
         }
@@ -845,16 +1186,53 @@ public final class FactionManager {
             }
             case WAR -> {
                 Faction target = byId(UUID.fromString(v.payload()));
-                if (target != null) {
+                String pending = consumePendingReligiousWar(f.id());
+                if (target != null && pending != null) {
+                    // Religious war approved by vote: charge now, then declare with the threaded faith.
+                    String faithId = pending.split("\\|")[0];
+                    boolean dual = pending.endsWith("|true");
+                    double total = religiousDeclarationTotal(f);
+                    if (!f.treasury().withdraw(total)) {
+                        announce(f, "&cThe WAR vote passed but the treasury cannot pay the "
+                                + money(total) + " religious-war cost - declaration aborted.");
+                    } else {
+                        java.util.Set<String> types = dual
+                                ? java.util.Set.of("RELIGIOUS", "TERRITORIAL") : java.util.Set.of("RELIGIOUS");
+                        declareWar(f, target, null, types, faithId, true);
+                    }
+                } else if (target != null) {
                     declareWar(f, target);
                 }
             }
             case GOVCHANGE -> changeGovernment(f, v.payload(), true);
+            case AMENDMENT -> {
+                String[] parts = v.payload().split("\\|", 2);
+                String article = parts[0];
+                String text = parts.length > 1 ? parts[1] : "";
+                var rule = com.argutus.factions.logic.ConstitutionMath.amendmentRule(f.governmentId());
+                if (rule == com.argutus.factions.logic.ConstitutionMath.AmendmentRule.SUPERMAJORITY_DELAY
+                        && f.constitution() != null) {
+                    long applyAt = System.currentTimeMillis()
+                            + plugin.getConfig().getLong("constitution.amendment-delay-hours", 24) * 60L * 60 * 1000;
+                    f.constitution().setPendingAmendment(new com.argutus.factions.model.Constitution.PendingAmendment(
+                            article, text, rule.name(), applyAt, nameOf(v.proposer())));
+                    announce(f, "&eAmendment to " + article + " passed - it takes effect in "
+                            + plugin.getConfig().getLong("constitution.amendment-delay-hours", 24) + "h.");
+                    save();
+                } else {
+                    applyAmendment(f, article, text, rule.name(), nameOf(v.proposer()));
+                }
+            }
             case SPEND -> {
                 String[] parts = v.payload().split(":");
                 double amount = Double.parseDouble(parts[0]);
                 UUID recipient = UUID.fromString(parts[1]);
-                if (f.treasury().withdraw(amount)) {
+                if (!interimSpendAllowed(f, amount)) {
+                    announce(f, "&cVoted spend of " + money(amount)
+                            + " blocked - the interim council is capped at "
+                            + money(plugin.getConfig().getDouble("succession.interim-treasury-cap", 200)) + "/day.");
+                } else if (f.treasury().withdraw(amount)) {
+                    noteInterimSpend(f, amount);
                     deposit(recipient, amount);
                     announce(f, "Treasury paid " + money(amount) + " to " + nameOf(recipient) + " (voted spend).");
                 } else {
@@ -864,7 +1242,21 @@ public final class FactionManager {
             case ELECTION -> {
                 UUID candidate = UUID.fromString(v.payload());
                 if (f.members().containsKey(candidate)) {
+                    boolean successionElection = f.successionVotePending();
+                    UUID prevLeader = f.leader();
                     setLeader(f, candidate);
+                    if (successionElection) {
+                        f.successionHistory().add(System.currentTimeMillis() + "|" + prevLeader
+                                + "|" + candidate + "|ELECTION");
+                        f.setInterimSince(0);
+                        f.setSuccessionNoticeSent(false);
+                        f.setSuccessionVotePending(false);
+                        f.setHeirUuid(null);
+                        f.setLastLeaderActivity(System.currentTimeMillis());
+                        FactionEvents.succession(plugin, f, nameOf(candidate),
+                                "Succession in " + f.name() + ": " + nameOf(candidate)
+                                        + " is elected leader by succession vote");
+                    }
                     if (govOf(f) instanceof RepublicModule republic) {
                         f.setPresidentTermEnd(System.currentTimeMillis()
                                 + republic.presidentTermDays() * 24L * 60 * 60 * 1000);
@@ -909,6 +1301,9 @@ public final class FactionManager {
     }
 
     public String changeGovernment(Faction f, String governmentId, boolean chargeCost, String actorName) {
+        if (f.interimSince() > 0) {
+            return "An interim officer council cannot change the government.";
+        }
         GovernmentModule gov = govs.get(governmentId);
         if (gov == null) {
             return "Unknown government: " + governmentId;
@@ -949,6 +1344,17 @@ public final class FactionManager {
         }
         announce(f, "&eGovernment changed to " + gov.display() + "! Buffs are off for "
                 + plugin.getConfig().getLong("government-change.transition-hours", 24) + "h (transition).");
+        // v1.4.0: archive the old constitution, generate the new one by convention.
+        if (f.constitution() != null) {
+            var fresh = com.argutus.factions.logic.ConstitutionText.generate(
+                    governmentId, com.argutus.factions.model.Constitution.AdoptedVia.CONVENTION,
+                    System.currentTimeMillis());
+            fresh.archived().addAll(f.constitution().archived());
+            fresh.archived().add(f.constitution().snapshot());
+            f.setConstitution(fresh);
+        } else {
+            generateConstitution(f, com.argutus.factions.model.Constitution.AdoptedVia.CONVENTION);
+        }
         FactionEvents.governmentChange(plugin, f, actorName, fromGov, governmentId);
         save();
         return null;

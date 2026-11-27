@@ -34,7 +34,10 @@ public final class ArgutusFactions extends JavaPlugin {
     private FactionManager manager;
     private PoliticsEngine politics;
     private PickMenu pickMenu;
+    private FCommand fcommand;
+    private com.argutus.factions.gui.FactionMenu menu;
     private com.argutus.factions.hook.BlueMapHook blueMapHook;
+    private com.argutus.factions.hook.ConstitutionHook constitutionHook;
     private final org.bukkit.NamespacedKey luckKey =
             new org.bukkit.NamespacedKey("argutusfactions", "republic_luck");
 
@@ -59,6 +62,9 @@ public final class ArgutusFactions extends JavaPlugin {
         manager = new FactionManager(this, govs, store);
         manager.setEconomy(economy);
         manager.load();
+        // v1.4.0: constitution migration (MIGRATION + reviewPending) + succession activity grace.
+        manager.migrateConstitutionsAndSuccession();
+        constitutionHook = new com.argutus.factions.hook.ConstitutionHook(manager);
         politics = new PoliticsEngine(this);
         blueMapHook = new com.argutus.factions.hook.BlueMapHook(getLogger());
         getLogger().info("Loaded " + manager.factions().size() + " faction(s).");
@@ -70,6 +76,9 @@ public final class ArgutusFactions extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new MechanicsListener(this), this);
 
         FCommand command = new FCommand(this);
+        this.fcommand = command;
+        menu = new com.argutus.factions.gui.FactionMenu(this);
+        getServer().getPluginManager().registerEvents(menu, this);
         if (getCommand("f") != null) {
             getCommand("f").setExecutor(command);
             getCommand("f").setTabCompleter(command);
@@ -81,6 +90,9 @@ public final class ArgutusFactions extends JavaPlugin {
 
         // Minute tick: schedule checks (upkeep/tax in Detroit time), vote resolution, luck sync, duel expiry.
         Bukkit.getScheduler().runTaskTimer(this, this::minuteTick, 1200L, 1200L);
+        // Hourly tick (v1.4.0): succession stages + due pending constitution amendments.
+        Bukkit.getScheduler().runTaskTimer(this, () -> manager.hourlySuccessionAndAmendments(),
+                3600L, 72000L);
         // Safety save every 10 minutes.
         Bukkit.getScheduler().runTaskTimer(this, () -> manager.save(), 12000L, 12000L);
         // BlueMap claim overlay refresh every 5 minutes (Phase 4).
@@ -112,8 +124,25 @@ public final class ArgutusFactions extends JavaPlugin {
         return blueMapHook;
     }
 
+    /** Constitution gate API (v1.4.0) - see hook.ConstitutionHook. */
+    public com.argutus.factions.hook.ConstitutionHook constitutionHook() {
+        return constitutionHook;
+    }
+
+    public com.argutus.factions.hook.ConstitutionHook.ConstitutionView constitutionOf(java.util.UUID factionId) {
+        return constitutionHook == null ? null : constitutionHook.constitutionOf(factionId);
+    }
+
     public PickMenu pickMenu() {
         return pickMenu;
+    }
+
+    public FCommand fcommand() {
+        return fcommand;
+    }
+
+    public com.argutus.factions.gui.FactionMenu menu() {
+        return menu;
     }
 
     private void minuteTick() {

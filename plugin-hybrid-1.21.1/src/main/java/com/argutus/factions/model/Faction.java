@@ -89,6 +89,18 @@ public final class Faction {
     /** Espionage cooldowns: "actionId:targetFactionId" -> ready-at millis. */
     private final Map<String, Long> spyCooldowns = new LinkedHashMap<>();
 
+    // ---------- v1.4.0: succession + constitution ----------
+    private long lastLeaderActivity;
+    private java.util.UUID heirUuid;
+    private long interimSince;
+    private boolean successionNoticeSent;
+    private boolean successionVotePending;
+    private String interimSpendDay = "";
+    private double interimSpendToday;
+    /** Succession ledger: "atMillis|oldLeaderUuid|newLeaderUuid|rule" entries, oldest first. */
+    private final java.util.List<String> successionHistory = new ArrayList<>();
+    private com.argutus.factions.model.Constitution constitution;
+
     public Faction(UUID id, String name, String governmentId, String title, UUID leader, long createdAt) {
         this.id = id;
         this.name = name;
@@ -247,6 +259,29 @@ public final class Faction {
         fiefFunds.put(lord, current - amount);
         return true;
     }
+
+    // ---------- v1.4.0 accessors ----------
+    public long lastLeaderActivity() { return lastLeaderActivity; }
+    public void setLastLeaderActivity(long v) { this.lastLeaderActivity = v; }
+    public java.util.UUID heirUuid() { return heirUuid; }
+    public void setHeirUuid(java.util.UUID v) { this.heirUuid = v; }
+    public long interimSince() { return interimSince; }
+    public void setInterimSince(long v) { this.interimSince = v; }
+    public boolean inInterim(long now) { return interimSince > 0 && now >= interimSince; }
+    public boolean successionNoticeSent() { return successionNoticeSent; }
+    public void setSuccessionNoticeSent(boolean v) { this.successionNoticeSent = v; }
+    public boolean successionVotePending() { return successionVotePending; }
+    public void setSuccessionVotePending(boolean v) { this.successionVotePending = v; }
+    public String interimSpendDay() { return interimSpendDay; }
+    public double interimSpendToday() { return interimSpendToday; }
+    public void recordInterimSpend(String day, double amount) {
+        if (!day.equals(this.interimSpendDay)) { this.interimSpendDay = day; this.interimSpendToday = 0.0; }
+        this.interimSpendToday += amount;
+    }
+    public double interimSpendOn(String day) { return day.equals(this.interimSpendDay) ? this.interimSpendToday : 0.0; }
+    public java.util.List<String> successionHistory() { return successionHistory; }
+    public com.argutus.factions.model.Constitution constitution() { return constitution; }
+    public void setConstitution(com.argutus.factions.model.Constitution v) { this.constitution = v; }
 
     public int memberCount() { return members.size(); }
     public int claimCount() { return claims.size(); }

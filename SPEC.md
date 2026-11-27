@@ -755,3 +755,614 @@ plotting faction — a discovered plot loses its secrecy, not its bond.
 - **Phase 4 (v2, separate approval):** raiding/overclaim between factions,
   BlueMap claim overlay, MC Bridge faction-event posts (founded / war
   declared / coup / government change / civil war).
+
+---
+
+## ADDENDUM 2026-11-27 — GUI mandate (Tyler's order): all faction management is GUI-driven
+
+Shipped as **ArgutusFactions 1.2.0** (Paper) / **1.2.0-hybrid1** (hybrid
+1.21.1). Bare `/f` (or `/f menu`) opens the management GUI; `/f help`
+keeps the text list. This is a presentation-layer retrofit only — **no
+game rules changed**.
+
+- **Coverage:** a hub (factionless: found / browse / accept-deny invite;
+  members: full overview) with sub-panels for members & roles (paginated
+  member list, per-member promote/demote/kick, invite picker, rename,
+  description, open-recruitment toggle), treasury & taxes (deposit /
+  withdraw with amount presets, tax projection, tax-rate picker that
+  starts the same votes the command does, Oligarchy Board and
+  Technocracy Council views), claims (claim / unclaim / sethome / home,
+  paginated claim list, war-time overclaim), government & doctrines
+  (government change with the informed detail + confirm flow, title
+  picker, doctrine picker, composition view, and the government-specific
+  actions: Republic elections, Warband challenge/accept, Monarchy crown,
+  Fascist deputy, Theocracy rite, Feudal secession), diplomacy (faction
+  list with relations; ally / truce / neutral / peace / war), politics &
+  espionage (palace coup / popular revolt / Junta no-confidence / sign,
+  revolt responses — step down, confidence vote, refuse — Watch toggle,
+  spy missions with target picker, infiltrator planting, spy report,
+  traitor exile / pardon, civil-war settlement), and a vote panel for
+  any active vote.
+- **Same logic underneath:** every click dispatches through
+  `FCommand.guiAction`, i.e. the identical command handlers, so all
+  rank/government/cooldown/cost rules are enforced exactly as in chat.
+  Commands remain fully functional (console/RCON/admin depend on them).
+  The GUI's own gating (`logic/GuiAccess`) is display-only.
+- **Confirmations:** disband, leave, kick, unclaim, overclaim, war
+  declaration, coup starts, revolt refusal (civil war), rite, doctrine
+  change, spy missions, exile, civil-war settlement, and any withdrawal
+  that would empty the treasury all require an explicit confirm screen.
+- **Free text without commands:** faction creation name, rename,
+  description and secession name are entered in an anvil rename field,
+  which then hands off to the existing flows (creation still lands in
+  the informed government pick menu).
+- **Lists paginate** (45/page: members, claims, factions, pickers, spy
+  targets) via `logic/GuiMath`; routing/pagination/access logic is
+  unit-tested (14 new tests; suite at 129 per variant).
+
+---
+
+## Balance note — 2026-11-27 (claim cost tiers)
+
+Claim cost is no longer a flat 50. It is tiered by how many chunks the
+faction already holds, mirroring the upkeep tiers (Tyler's call, so small
+factions pay less): holding 0-9 chunks the next claim costs **25**,
+holding 10-19 it costs **40**, holding 20+ it costs **50**. Config:
+`land.claim-cost-tier1/2/3` (defaults 25/40/50); `land.claim-cost` remains
+as the fallback default for tier3 when the tier keys are absent. The
+founding home chunk is still free. War overclaim cost (100) is unchanged.
+Implemented in `logic/ClaimCost` (unit-tested); shipped in 1.2.1 /
+1.2.1-hybrid1.
+
+---
+
+## ADDENDUM 2026-11-27 — Religious wars (ArgutusFaith integration, 1.3.0 / 1.3.0-hybrid1)
+
+Wars now carry a **type set** on `WarData` (comma-joined, persisted): `TERRITORIAL`
+(plain `/f war`, the historical default — old saves load as TERRITORIAL) and
+`RELIGIOUS`. Declaring a second war of the other type against a faction you are
+already fighting **adds** the type to the existing war (dual-type war); scores,
+faith and applied terms survive. `WarData` also persists `faithId`, `callOpen`,
+`scoreA`/`scoreB`, `appliedTerms` and `endedAt`. **Pair-key convention:** the war
+key is the two faction ids sorted as strings joined by `|`; `scoreA` belongs to
+the faction whose id sorts first in the key, `scoreB` to the other.
+`FactionManager.addWarScore(a, b, scorerFactionId, points)` credits a side by
+that convention and persists.
+
+**Declaration** — `/f war <target> religious` (add `territorial` for a dual-type
+declaration from the start), or the "Declare RELIGIOUS war" entry in the GUI
+diplomacy/relation panel (confirm screen; the casus belli evidence is shown in
+chat, and the government's normal authorization — leader or WAR vote — is the
+confirm step). Flow: ArgutusFaith must be present (otherwise religious wars
+simply cannot be declared; everything else is unchanged) → `religiousCBs`
+must return at least one evidence line (shown to the actor; empty = denied,
+"No religious casus belli") → the gate in `logic/ReligiousWarMath` (FAITH-SPEC
+§F11.2): allowed iff a CB faith exists AND (state faith matches, OR a Theocracy
+whose state/majority faith matches, OR majority matches AND state matches);
+a faithless faction is never allowed. CB lines are `"KEY: text"` evidence and
+do not carry a faith id, so the CB faith is the declarer's state faith, falling
+back to its majority faith. **Costs** (treasury, charged when the war actually
+declares — for vote governments, when the vote passes): declaration
+`war.religious-declare-cost` (250; Theocracies pay ×
+`war.religious-theocracy-cost-multiplier`, 0.5) plus the Call to the Faithful
+cost `war.call-to-the-faithful-cost` (250; free for Theocracies). In v1 every
+religious declaration opens a Call (`callOpen = true`). Insufficient treasury
+denies the declaration (or aborts a passed vote with an announcement).
+
+**Vote threading:** `FCommand.war()` stores a pending entry in `FactionManager`
+(faction id → `faithId|dual`) when a religious WAR vote is created;
+`FactionManager.executeVote` (the `Vote.Type.WAR` case) consumes it, charges
+the treasury, and calls the typed `declareWar`. A plain vote has no pending
+entry and declares a normal territorial war.
+
+**Call to the Faithful** — `/f joinwar <faction>` (leader only; also a GUI
+button on the relation panel when the viewed faction wages an open-call
+religious war): the named faction must be a belligerent in a `callOpen`
+religious war; the joiner's state OR majority faith must equal the war's
+`faithId` (co-religionists only — others get a clear denial); the joiner must
+not already be at war with the other belligerent. Cost
+`war.religious-join-cost` (100, no call cost). The joiner declares a RELIGIOUS
+war on the other belligerent with the same `faithId`.
+
+**War score & settlement** — settlement terms are chosen by the **winner's
+leader BEFORE peace** via `/f settlement <term>` (no-arg lists terms, scores
+and eligibility for the actor's religious wars). This is the chosen v1 route:
+`war.settlement-window-hours` (24) is reserved in config but unused, because
+WarData is removed at truce as before; making peace with an unclaimed victory
+warns that unchosen terms are lost. The winner is the higher war score (tie =
+no winner, no settlement). Terms: `TEMPLE_HANDOVER`,
+`HOLY_SITE_CUSTODIANSHIP`, `FORCED_FREEDOM`, `FORCED_CONVERSION` (requires
+`ReligiousWarMath.overwhelming`: score ratio ≥
+`war.forced-conversion-score-ratio`, 2.0, and winner score ≥
+`war.forced-conversion-min-score`, 50), `REPARATIONS` (amount
+`war.faith-reparations`, 500, from the loser treasury — executed by
+ArgutusFaith), `PRISONER_RELEASE`. Each term applies once per war;
+FORCED_CONVERSION and FORCED_FREEDOM are mutually exclusive. Applying a term
+calls `FaithHook.applyReligiousSettlement(term, winner, loser, faithId)` and
+announces the returned text to both factions; applied terms persist on WarData.
+
+**Annexation limit (§F11.3/§F11.6)** — during a **purely RELIGIOUS** war,
+overclaim is refused ("Religious wars do not annex land") unless ArgutusFaith's
+optional probes `isHolySiteClaim` / `isCoReligionistMajorityClaim` return true
+for the claim. ArgutusFaith v1 does not implement those probes, so the shipped
+v1 behaviour is: **religious-only wars never annex**; territorial and dual-type
+wars overclaim exactly as before.
+
+**Hook contract (consumed reflectively by `hook/FaithHook`, house style):**
+ArgutusFaith's main class must expose public methods `stateFaithOf(UUID) ->
+String`, `majorityFaithOf(UUID) -> String`, `religiousCBs(UUID, UUID) ->
+List<String>` (evidence lines `"KEY: text"`),
+`applyReligiousSettlement(String, UUID, UUID, String) -> String`,
+`isCultState(UUID) -> boolean`, `religionName(String) -> String`. Optional:
+`isHolySiteClaim(...)`, `isCoReligionistMajorityClaim(...)` (any signature;
+probed reflectively). `plugin.yml` softdepends on ArgutusFaith. Religious wars
+emit `FACTION_EVENT|type=religious_war_declared|...` in the same pipe format
+as every other faction event (MC Bridge compatible).
+
+## ADDENDUM 2026-11-27 — The Military System (Tyler: "add a military system into the factions, so you can join as an enlisted and work your way up. also allows you to participate in coups")
+
+Institutionally this belongs to **ArgutusFactions**: the military is
+a faction institution, open in PLAYER factions and NPC factions
+alike. The rank and file are people the stack already has — faction
+members (players) and **citizens** (ArgutusNPCs interlock: citizen
+soldiers are citizens whose service the NPC layer tracks; the NPC
+Guard role stays the claim-bound watch — enlisted soldiers are a
+separate, ranked institution layered over membership, not a
+replacement for guards). **Placement: RUNTIME is Phase 9** — it
+rides with the NPC-faction politics build, because coups live
+there (NPCs SPEC §25.9). The pure math ships ahead of the runtime
+in this pass: `MilitaryMath` (both Factions variants, unit-tested).
+
+### Enlistment & ranks
+
+Any faction member — player or citizen — may **ENLIST** via the
+`/f` panel (Military page, GUI-first). Discharge is free in
+peacetime; wartime desertion is a dishonor record + grievance
+(below). One underlying ladder, eight steps, names flavored per
+government:
+
+**Recruit → Private → Corporal → Sergeant → Lieutenant → Captain
+→ Commander → General**
+
+Flavor examples (full table in `MilitaryMath.rankName`): Junta
+uses the ladder raw (it is a military government); Theocracy —
+temple-guard track names (Initiate → Templar → … → Grand
+Templar); Feudal — levy names (Levy → Man-at-Arms → … → Knight
+Banneret); Warband — war names (Thrall-Fighter → Raider → … →
+Warlord's Hand); Anarchist — the ladder exists as **reputation
+titles only** (no enforced ranks, rotating coordinators).
+
+**Promotion inputs** (`MilitaryMath.promotionScore`): service
+time, war participation (musters answered, battles present),
+defense events in claims, training cycles, and leader
+commendations. Promotion thresholds per step are config; a
+commendation is worth a fixed score block and leaders may commend
+only a capped number per period (config) — commendations can't be
+farmed by a friendly leader. **Demotion for cause** by the leader
+(or a court vote where the government has courts) drops one step
+and records the cause. Citizens promote on the Director's
+personnel logic in NPC factions; in PLAYER factions citizens
+auto-promote up to **Sergeant** and need leader approval beyond
+(the leader's army is the leader's call). Players promote on the
+same score in both faction kinds — the score is the score.
+
+### Pay — a standing army is a standing expense
+
+Soldiers are paid **military wages from the faction treasury on
+the daily cycle**, a separate payroll line from citizen wages
+(NPCs §28): soldiers are paid **even when idle** — that is the
+point of a standing army, and the cost of one. Pay scales by rank
+(`MilitaryMath.dailyPay`: base × rank step × government
+multiplier):
+
+- **Junta / Fascist / Warband — premium pay (×1.3) + faster
+  promotion** (thresholds ×0.8): the military IS the state.
+- **Republic — standard pay, ROTATION:** enlistment terms
+  (config days); at term end a soldier may muster out with
+  **pension credit** (a treasury-paid severance, config) or
+  re-enlist. Small standing army, big reserve (below).
+- **Collective — equal pay across ranks** (compressed ladder:
+  rank steps add a fraction of the normal bonus — everyone eats).
+- **Monarchy — standard + the Royal Guard:** an elite track at
+  the capital claim (Commander+ posted at the capital; pay ×1.25,
+  first call in defense and in regime weight below).
+- **Theocracy — temple guard:** the enlisted track is restricted
+  to members **of the state faith** (Faith addon; without Faith,
+  to faction members), with a Priest-crossover (a Priest-desk
+  citizen or a faithful player may hold temple-guard rank
+  alongside their calling).
+- **Feudal — LEVY system:** service is OWED per claim held
+  (levy quota: N soldiers per claim, config); claim-holders hold
+  the **knight track** (officer ladder) while their levies fill
+  the enlisted ranks. Unmet levy = the lord's tax surcharge
+  (config) — feudalism pays in service or in silver.
+- **Technocracy — professional corps:** promotion is
+  **skill-gated** — real Skill totals (Core /skills) count toward
+  the promotion score and officer steps require skill thresholds.
+- **Anarchist — militia:** no standing pay (muster pay only, per
+  muster day), anyone may muster, coordinators rotate; the ladder
+  is reputation, never command authority over players.
+
+**Unpaid soldiers are coup fuel.** Every day the treasury cannot
+meet military payroll, arrears accumulate per soldier; arrears
+feed the §25.9 coup triggers directly (PoliticsMath input). An
+army that isn't paid stops being yours — the spec means this
+literally, in the math.
+
+### Size caps & reserves
+
+Standing soldiers are capped by population + government
+(`MilitaryMath.standingCap`: soldiers ≤ population × gov
+fraction — Warband/Junta high (0.5), Fascist 0.4, Monarchy/
+Feudal/Theocracy 0.3, Technocracy 0.25, Republic/Collective 0.2,
+Anarchist 0 standing (militia only)). Mustered-out veterans are
+**reserves**: recallable in declared war (interlock: NPCs
+veterans, §24.9 — seniority titles mark them), returning at their
+muster-out rank for the war's duration.
+
+### Duties — what soldiers DO
+
+- **Garrison posts** in claims: a posted soldier adds to claim
+  defense exactly as guard presence does — **player soldiers on
+  duty count as guards** for guard-presence mechanics (crime
+  catch rates, atrocity leash/guard rules, prisoner escape
+  coverage) while posted. Posting is a GUI assignment (claim +
+  shift), visible on the Military page.
+- **War musters:** on declaration (or defense), enlisted members
+  get a muster alert (GUI + login notice) with a rally point;
+  answering musters is the core promotion input.
+- **Patrol routes:** soldiers can be posted to faction roads/
+  routes as route security — this is the Companies §17.9
+  "security-staffing majority" made concrete: route garrisons
+  are enlisted personnel posted under the faction/company
+  arrangement that holds the route, and they count in route
+  nationalization control exactly as §17.9 describes.
+
+### Coups — the military is the instrument (extends NPCs §25.9)
+
+§25.9 coup triggers (high Dread, unpaid soldiers, lost war,
+atrocity/outlaw leader, ideology/faith pressure) produce **plots**
+— but a plot is barracks talk until it has **MILITARY WEIGHT**
+(`MilitaryMath.coupWeight`): the share of the officer corps
+(Captain+) aligned with the plot, garrison posts held by plot
+sympathizers (the capital post weighs most), enlisted sentiment
+(a plot the ranks hate fails in the barracks — sentiment is the
+satisfaction/arrears ledger read honestly), and treasury control
+(whoever holds the treasury pays the army, and the army knows
+it). Resolution weighs plot weight against **regime weight**
+(loyal officers, capital guard/Royal Guard, the leader's
+loyalty/Dread standing):
+
+- **Success** → the §25.9 succession/coup results: leader
+  replaced; government change follows the PLOT's alignment — a
+  military coup in a Republic installs a **Junta** unless the
+  plotters' stated aim was restoring elections (a declared plot
+  aim, chosen when the plot ripens: SEIZE / RESTORE / INSTALL
+  FAITH — a faith-aligned officer corps can install the state
+  faith's candidate, interlocking the religious settlement,
+  FAITH-SPEC §F9).
+- **Failure** → purge: plotters are executed, exiled, or
+  **imprisoned via the POW machinery** (NPCs §28.4). Player
+  plotters get the prisoner/exile outcome — **never character
+  deletion**; a failed-plot player may instead FLEE: forced
+  migration to another faction with a bounty/grievance on their
+  head.
+
+**PLAYER PARTICIPATION (the point of the ask).** When a plot
+ripens in a faction, its enlisted players and officers receive
+**the approach** — an event-driven, deniable GUI prompt (no
+persistent "coup menu"; it arrives like the §25.10 login notice
+and leaves no standing UI): **JOIN** the plot / stay **LOYAL**
+(report it — counter-plot: the leader is warned, the plot may
+abort or accelerate) / **STAND ASIDE**. Choices are secret until
+resolution (espionage/attribution rules apply — a reported plot
+that was fed false names produces grievances, per espionage law).
+Officer-rank players' choices weigh most; **a General is a
+kingmaker** — a General joining a plot is most of its officer
+weight in one person, and everyone at the resolution table knows
+it.
+
+**MILITARY GRADUATION.** A player who reaches **General** in an
+NPC faction and wins a coup — or is acclaimed by the officer
+corps on a leader vacancy (no plot needed: the corps acclaims
+its own) — **becomes faction leader**: the barracks road to
+graduation, parallel to the civic/contribution road (NPCs
+§25.4). Regency rules (§25.5) apply if they go inactive.
+
+**War interlocks.** Muster alerts on declaration; the captor's
+capture-vs-kill policy (NPCs §28.4) applies to soldiers first
+(they are the combatants); **executing captured enemy OFFICERS
+is a worse atrocity class than executing enlisted** (officer
+execution = execution infamy ×1.5, ledger-noted — officers are
+ransom-value and honor-bound in a way the ranks are not).
+
+### Director NEVER list — military additions
+
+Extending NPCs §25.7: a Director **never enlists or discharges a
+PLAYER**, **never promotes a player past Captain** (officer
+promotion beyond Captain is the leader's call — in an NPC
+faction, the Director proposes, the acclamation/succession rules
+decide), **never starts or joins a coup plot**, and **never
+orders a purge**. NPC-faction Directors manage CITIZEN soldiers
+within mandate (postings, training cycles, payroll monitoring —
+and a Director that sees arrears building says so in the
+briefing, loudly). Coup math involving NPC factions follows the
+§25 handicap rules: no Director-initiated offensive coups against
+player factions, ever.
+
+### GUI — the /f Military page
+
+Enlist/discharge · your rank + promotion progress (score broken
+into its inputs, same progress-display discipline as contracts) ·
+**army payroll status** (soldiers can SEE whether the treasury
+can pay them — transparency is deliberate: it feeds the politics)
+· postings (garrison/patrol assignments) · muster alerts ·
+reserves list. The coup approach is event-driven and deniable,
+per above.
+
+### Cross-references
+
+- NPCs §25.10 franchise table: **Junta council suffrage now has
+  its mechanism** — Junta votes belong to enlisted OFFICERS
+  (Lieutenant+ on this ladder; the council IS the officer corps).
+  **Feudal moot voters = levy knights/officers** (claim-holders
+  on the knight track + officer citizens).
+- NPCs §25.9: coup triggers unchanged; this section supplies the
+  instrument (weight, participation, resolution, graduation).
+- Companies §17.9: route security staffing = posted enlisted
+  personnel (above).
+- FAITH-SPEC §F9/§F11: temple-guard track; INSTALL FAITH plot
+  aim; officer execution vs the religious-war atrocity ledger.
+
+`MilitaryMath` test targets (shipped with this spec): rank
+ladder order + flavor names, promotion score composition +
+threshold eligibility, pay table (premium/compressed/elite
+multipliers), standing caps by government, coup weight vs regime
+weight margins, arrears accumulation. Runtime (enlistment state,
+payroll line, postings, approaches, resolutions) is Phase 9.
+
+## Addendum (2026-11-27): Muster, ROE, and War Goals — the Warlord Path
+
+THE LOOP (military section intro): the treasury is weight too —
+war funding (soldier wages in war, equipment from faction stocks,
+ransoms) flows from the state the Director built. The warlord
+spends what his builders made; the zero-build leader (NPCs SPEC
+§28.9) fights with a faction behind him or not at all.
+
+MUSTER (Phase 9 runtime, military system): in a DECLARED war, the
+leader (or an officer with command rank) may MUSTER faction
+soldiers into a war party: enlisted citizens take formation orders
+(follow the commander / hold a position / escort a caravan or
+prisoner column) up to a cap set by military size + commander rank.
+They fight as soldiers do — weaker than players individually, real
+in numbers, permanently killable (deaths ledgered, memorials,
+families inherit). Outside declared war / outside the leash rules,
+mustered soldiers stand down to garrison — no private armies
+roaming in peacetime (peacetime escort = small honor-guard cap,
+config). GARRISON WEIGHT: claims are defended by posted soldiers +
+guards automatically; the war GUI shows EXPECTED DEFENDERS from
+real postings — no hidden dice.
+COMMAND RESPONSIBILITY: orders carry the order-giver's name.
+Soldiers who kill civilians under a player's muster charge the
+atrocity to the COMMANDER (and the faction), not just the sword.
+The commander sets RULES OF ENGAGEMENT in the muster GUI
+(weapons-free / soldiers-only / capture-preferred) and soldiers
+follow the set ROE — a careful warlord keeps a clean ledger; a
+reckless one owns his Dread.
+
+WAR GOALS — RESOURCES & PRESTIGE (declaration flow gains these
+beside territorial/religious): RESOURCE WAR goals: tribute in
+goods (scheduled deliveries from the loser's stockpiles/
+companies), temporary exploitation rights (winner's workers/
+caravans may harvest a named resource claim/area for a term),
+caravan toll seizure on a named route, stockpile seizure at a
+named warehouse under war rules. War score from holding the
+contested resource sites/routes + battles — never civilian harm.
+PRESTIGE WAR goals: formal humiliation terms at peace — public
+acknowledgment (gazette-posted submission text), tribute parade /
+monument rights (winner may raise a victory monument in the
+contested/border claim — Core blueprint system, catalog monument),
+flag/colors concession (loser's banner displayed at the winner's
+hall for a term), and a PRESTIGE SCORE: a standing faction rating
+fed by war outcomes, monuments, tier, and faith/ideology standing,
+feeding diplomacy weight and migration quality (renowned factions
+attract better migrants and officer candidates; a humiliated
+faction bleeds both until it redeems itself). Prestige is a number
+with inputs/outputs, config-tuned, shown in /f — not a hidden vibe.
+Both goal types are LIMITED wars: no annexation beyond their
+terms (religious-war discipline); goals may combine in one
+declaration with each goal's CB evidenced separately.
+PrestigeMath/MusterMath land with the Phase 9 military runtime.
+
+AUTONOMOUS WAR OPERATIONS + COMMAND PRESENCE (Tyler 2026-11-27):
+DISPATCHED OPERATIONS — no player required in the field. From the
+/f war/orders panel, a leader or authorized officer DISPATCHES a
+war party under a CITIZEN OFFICER's field command with a standing
+order: DEFEND (named claim/post), PATROL (route/area), RAID/
+EXPEDITE (a war-goal target in a declared war — resource site,
+route interdiction, monument site), ESCORT (caravan/prisoner
+column), GARRISON RELIEF (reinforce a post). Composition is picked
+from posted soldiers; the party physically travels (road network =
+speed/safety per transport rules; cross-country slower, ambush-
+prone). The citizen field commander executes with baseline
+competence scaled by rank, EDUCATION (NPCs education system), and
+experience — veterans of earlier actions are measurably better.
+Parties follow the ROE set at dispatch, observe morale/rout
+discipline (a losing party retreats toward home/rally instead of
+feeding a grinder — retreat preserves soldiers, may abandon the
+objective; Warband/Fascist doctrine may hold longer, config), and
+file AFTER-ACTION REPORTS to /f (forces sent/returned, casualties
+by name, objective result, loot/tribute secured) with gazette
+summaries for major actions. Command responsibility: the ledger
+charges the ISSUING authority (and faction) — sending them doesn't
+launder orders. Peacetime dispatches: patrol/garrison/escort in
+friendly/allied space only (war goals require a declared war).
+COMMAND PRESENCE (SLIGHT — Tyler's word; small and capped): a war
+party with the faction LEADER physically present gains ~+8%
+effectiveness + morale/rout resistance (config); a player OFFICER
+(command rank) present adds ~+4%; leader + officers stack with
+diminishing returns to a HARD CAP of ~+12% total — presence helps,
+it never turns peasants into paladins. Presence also improves
+DISCIPLINE (fewer civilian-harm incidents/ROE violations — the
+ledger notices supervision) and retreat quality (fewer stragglers
+captured). The trade is RISK, stated in the orders GUI: a present
+leader/officer is a body on the field — killable and CAPTURABLE
+under the POW rules (a captured leader is the most valuable
+prisoner class in the ransom model). NPC field commanders can
+likewise be captured/killed (a veteran general's death is
+gazette-front-page + a prestige hit). Muster-follow and dispatched
+modes are the same parties with/without the presence flag — the
+bonus computes from who is actually there when fighting happens.
+PresenceMath (Phase 9): presenceBonus(leaderPresent,
+officersPresent, config) hard-capped; retreat threshold by
+doctrine; report completeness; attribution for dispatched parties.
+
+---
+
+## CONSTITUTIONS — implementation (v1.4.0, shipped 2026-11-27, both variants)
+
+Built on the pre-existing pure `ConstitutionMath` + `ConstitutionMathTest`
+(docKind, article gates, amendment rules, eternity clauses, coup
+classification). v1.4.0 adds the runtime around it. BUILD + TEST ONLY at
+ship time — staged jars, not deployed.
+
+### Data model (persisted in factions.yml, per faction)
+
+- Faction fields: `last-leader-activity` (epoch millis), `heir`,
+  `interim-since`, `succession-notice-sent`, `succession-vote-pending`,
+  `interim-spend-day` / `interim-spend-today`, `succession-history`
+  (list of `atMillis|oldLeader|newLeader|rule` ledger entries).
+- `constitution:` — `{government, doc-kind, adopted-via
+  (FOUNDING|MIGRATION|CONVENTION), adopted-at, review-pending,
+  sunset-extensions, amendments: [{article, text, via, at}],
+  pending: {article, text, via, apply-at, proposer} (delayed amendment),
+  archived: [prior constitutions, snapshot form, on government change]}`.
+  Field names are general on purpose — Phase 9 NPC regency reuses the shape.
+- Article text is NOT stored: it is generated deterministically from the
+  government by `logic.ConstitutionText` (six books — I Government &
+  Succession, II Rights, III Law & Justice, IV Property & Economy,
+  V Faith, VI Military — 2–4 articles each, stable `Art. III.2`-style
+  citations and slug ids; the ConstitutionMath eternity ids —
+  elections, jury-trial, no-status-crimes, tenets, compensation-floor,
+  contract-sanctity — are real articles in their governments). WARBAND
+  renders its oral code marked UNWRITTEN, ANARCHIST its principles marked
+  NON-BINDING, FEUDAL a charter-web summary.
+
+### Provenance
+
+- FOUNDING: `createFaction` / `createSystemFaction` generate + store the
+  constitution; the founder gets "Your constitution: <DocKind> — read it
+  with /f constitution".
+- MIGRATION: on enable, every existing faction without one gets a
+  constitution from its CURRENT government, adoptedVia=MIGRATION, with
+  `reviewPending`. The leader sees ONE highlight line when opening /f
+  until they run `/f constitution` (which clears it). No nagging. The
+  migration note (log + highlight) states gates don't change until
+  Justice/Phase 9 consume the articles. The succession activity clock
+  also starts at migration (grace — never retroactive).
+- CONVENTION: government change archives the old constitution into
+  `archived` and generates the new government's, adoptedVia=CONVENTION.
+
+### Viewer
+
+`/f constitution` renders the document in chat: title, docKind + note,
+adoptedVia, the six books with citations, per-article amendment suffixes,
+amendment history, pending amendment, sunset-extension count, archived
+constitutions. `/f info` shows the heir, constitution kind/provenance,
+interim status, and succession count.
+
+### Amendment mechanics shipped (per ConstitutionMath.amendmentRule)
+
+- Eternity clauses (`ConstitutionMath.isEternityClause`) refuse
+  everywhere with an "ENTRENCHED" message, before any rule runs.
+- LEADER_DECREE (fascist) / CROWN_DECREE (monarchy): leader applies
+  immediately, ledgered.
+- OATH_RENEGOTIATION (feudal): leader applies, recorded as a renegotiated oath.
+- COUNCIL_EXTENSION (junta): leader applies; `sunsetExtensions` counter increments.
+- TENET_BOUND (theocracy): leader applies after the eternity gate (the
+  `tenets` article itself is eternity-refused). Full tenet checking
+  lights up with ArgutusFaith — noted, not built.
+- SUPERMAJORITY_DELAY (republic): member vote via the existing Vote
+  machinery (new `Vote.Type.AMENDMENT`, payload `article|text`), 2/3 of
+  votes cast; on pass the amendment is stored as `pendingAmendment` with
+  `applyAt = now + constitution.amendment-delay-hours` (default 24) and
+  the hourly task applies due ones.
+- ASSEMBLY_SUPERMAJORITY (collective): same vote, applies immediately on pass.
+- COUNCIL_SCORE (technocracy): officer/council vote, simple majority of votes cast.
+- PROPERTY_ENTRENCHED (oligarchy): Board vote (boardOf, 1h window);
+  leader applies directly only if no board exists.
+- CUSTOM (warband) / NONE (anarchist): refused with flavour text
+  (nothing is written / nothing binds).
+- Every applied amendment: appended to `amendments`, a FactionEvents
+  line (`type=constitution_amended`), and a `GAZETTE|...` log line.
+
+### Succession (player factions)
+
+- Activity: leader join (MechanicsListener), any /f command (FCommand),
+  and chat (ChatListener) all stamp `lastLeaderActivity`.
+- Config `succession:` — notice-days 7, interim-days 14,
+  succession-days 30, grace-days 7, interim-treasury-cap 200.
+  Pure ladder in `logic.SuccessionMath.stageFor` /
+  `stageForMillis`; an hourly task drives the stages.
+- NOTICE: FactionEvents `succession_notice` line + message to online officers (once).
+- INTERIM: persisted `interimSince`; the officer council holds capped
+  powers — government change blocked in `FactionManager.changeGovernment`,
+  amendments blocked in `/f constitution amend`, treasury capped at
+  `interim-treasury-cap`/day enforced at: direct `/f withdraw` (all
+  direct branches record spend), voted SPEND execution, and treasury-paid
+  claim costs. NOT capped (by design): upkeep/tax/system charges — an
+  interim council must still be able to keep the lights on; espionage
+  and doctrine costs are the known remainder if a stricter cap is wanted.
+- SUCCESSION (at succession-days): (1) named heir (`/f heir <player>`,
+  leader-only, member-only, `/f heir clear`; shown in /f info) in every
+  government; else per-government fallback (`SuccessionMath.fallbackRule`):
+  republic/collective = ELECTION via the existing Vote machinery
+  (ELECTION vote for the senior officer as candidate, all members
+  eligible, 24h; on pass the ELECTION execution completes the succession;
+  on failure it falls back to the senior officer — the machinery elects
+  a named candidate, it is not an open ballot), monarchy = HEIR_CHAIN
+  (senior officer by join order), fascist = SECOND (deputy, else senior
+  officer), warband = CHALLENGE (senior officer, event says
+  "by challenge-right"), all others = SENIOR_OFFICER (longest-serving
+  officer, tiebreak earliest join; falls back to longest-serving member
+  when a faction has no officers). Solo factions (no candidate) stay due.
+  Completion writes the `successionHistory` ledger entry, a
+  FactionEvents `type=succession` line, clears interim/heir, and stamps
+  the new leader's activity.
+- Returning leader: joining during the interim reclaims automatically
+  (interim cleared, `succession_reclaim` event, council stands down) —
+  the grace window is the whole interim up to completion. After a
+  COMPLETED succession there is no auto-reclaim.
+
+### Gate hook (live-by-data)
+
+`hook.ConstitutionHook` (+ `ArgutusFactions.constitutionHook()` /
+`constitutionOf(factionId)`): `constitutionOf` returns a view exposing
+docKind, nationalizationCashFraction, statusOffenseAllowed(offense),
+privatePrisonAllowed (reads the live republic ban article from the
+amendment record), commutationAllowed(serious), imprisonmentAllowed,
+courtReviewPower — all delegating to ConstitutionMath with the faction's
+current government. These gates are LIVE as data today.
+
+### Consumers not yet built (named)
+
+- Justice: law-editor greying + sentencing caps consuming the hook's
+  article gates (status offenses, private prisons, commutation,
+  imprisonment, court review).
+- Phase 9: crisis runtime (coup classification already in
+  ConstitutionMath) and NPC-faction regency reusing the succession data shape.
+
+
+## INTERFACE LAW (Tyler 2026-11-27 — standing rule, all plugins in the stack)
+
+Every player-facing function ships TWICE: (1) a GUI path in the
+relevant hub/panel — the primary surface: buttons, lists, confirms,
+progress displays — and (2) a TEXT COMMAND with FULL functional
+parity: anything doable in the GUI is doable by command and vice
+versa, never a stub, never read-only. Commands follow the house
+pattern (hub command + subcommands, tab completion, help output).
+Admin/RCON surfaces keep the house pattern (console status/override
+commands) IN ADDITION, not instead. Controller parity rides on the
+GUI side. Every release report carries an interface-parity line per
+plugin; an exception is named explicitly as parity debt with the
+release that closes it — silence is not a waiver.

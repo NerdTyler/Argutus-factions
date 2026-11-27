@@ -33,6 +33,8 @@ public final class ChatListener implements Listener {
     public void onChat(AsyncChatEvent event) {
         Player player = event.getPlayer();
         FactionManager manager = plugin.manager();
+        // v1.4.0: chatting counts as leader activity (field write only; saves are periodic).
+        manager.touchLeaderActivity(player.getUniqueId());
         FactionManager.ChatMode mode = manager.chatModes().getOrDefault(player.getUniqueId(), FactionManager.ChatMode.PUBLIC);
         if (mode == FactionManager.ChatMode.PUBLIC) {
             Faction f = manager.factionOf(player.getUniqueId());

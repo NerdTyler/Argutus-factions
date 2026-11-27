@@ -14,7 +14,9 @@ public final class Vote {
         /** Phase 2: coup confidence vote on an active leader (payload = plotter uuid). */
         CONFIDENCE,
         /** Phase 3: Anarchist/Collective binding kick vote (payload = target member uuid). */
-        KICK
+        KICK,
+        /** v1.4.0: constitution amendment vote (payload = articleId + "|" + amendment text). */
+        AMENDMENT
     }
 
     private final UUID id;

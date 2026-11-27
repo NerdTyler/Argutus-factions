@@ -61,6 +61,18 @@ public final class FactionStore {
             yaml.set(base + "president-spend-day", f.presidentSpendDay());
             yaml.set(base + "president-spend-today", f.presidentSpendToday());
             yaml.set(base + "luck-until", f.luckUntil());
+            // v1.4.0: succession + constitution.
+            yaml.set(base + "last-leader-activity", f.lastLeaderActivity());
+            yaml.set(base + "heir", f.heirUuid() == null ? null : f.heirUuid().toString());
+            yaml.set(base + "interim-since", f.interimSince());
+            yaml.set(base + "succession-notice-sent", f.successionNoticeSent());
+            yaml.set(base + "succession-vote-pending", f.successionVotePending());
+            yaml.set(base + "interim-spend-day", f.interimSpendDay());
+            yaml.set(base + "interim-spend-today", f.interimSpendToday());
+            yaml.set(base + "succession-history", new ArrayList<>(f.successionHistory()));
+            if (f.constitution() != null) {
+                saveConstitution(yaml, base + "constitution.", f.constitution(), true);
+            }
             // Phase 2/3/4 faction state.
             yaml.set(base + "doctrine", f.doctrineId());
             yaml.set(base + "doctrine-cooldown-until", f.doctrineCooldownUntil());
@@ -135,6 +147,13 @@ public final class FactionStore {
         for (Map.Entry<String, FactionManager.WarData> e : manager.wars().entrySet()) {
             yaml.set("wars." + e.getKey() + ".since", e.getValue().since);
             yaml.set("wars." + e.getKey() + ".last-action", e.getValue().lastAction);
+            yaml.set("wars." + e.getKey() + ".types", e.getValue().types);
+            yaml.set("wars." + e.getKey() + ".faith", e.getValue().faithId);
+            yaml.set("wars." + e.getKey() + ".call-open", e.getValue().callOpen);
+            yaml.set("wars." + e.getKey() + ".score-a", e.getValue().scoreA);
+            yaml.set("wars." + e.getKey() + ".score-b", e.getValue().scoreB);
+            yaml.set("wars." + e.getKey() + ".applied-terms", e.getValue().appliedTerms);
+            yaml.set("wars." + e.getKey() + ".ended-at", e.getValue().endedAt);
         }
 
         int vi = 0;
@@ -238,6 +257,82 @@ public final class FactionStore {
         }
     }
 
+    private void saveConstitution(YamlConfiguration yaml, String base,
+                                    com.argutus.factions.model.Constitution c, boolean withArchived) {
+        yaml.set(base + "government", c.government());
+        yaml.set(base + "doc-kind", c.docKind());
+        yaml.set(base + "adopted-via", c.adoptedVia().name());
+        yaml.set(base + "adopted-at", c.adoptedAt());
+        yaml.set(base + "review-pending", c.reviewPending());
+        yaml.set(base + "sunset-extensions", c.sunsetExtensions());
+        int i = 0;
+        for (com.argutus.factions.model.Constitution.Amendment a : c.amendments()) {
+            String ab = base + "amendments." + (i++) + ".";
+            yaml.set(ab + "article", a.article());
+            yaml.set(ab + "text", a.text());
+            yaml.set(ab + "via", a.via());
+            yaml.set(ab + "at", a.at());
+        }
+        if (c.pendingAmendment() != null) {
+            var p = c.pendingAmendment();
+            yaml.set(base + "pending.article", p.article());
+            yaml.set(base + "pending.text", p.text());
+            yaml.set(base + "pending.via", p.via());
+            yaml.set(base + "pending.apply-at", p.applyAt());
+            yaml.set(base + "pending.proposer", p.proposer());
+        }
+        if (withArchived) {
+            int j = 0;
+            for (com.argutus.factions.model.Constitution old : c.archived()) {
+                saveConstitution(yaml, base + "archived." + (j++) + ".", old, false);
+            }
+        }
+    }
+
+    private com.argutus.factions.model.Constitution loadConstitution(YamlConfiguration yaml, String base,
+                                                                     boolean withArchived) {
+        if (!yaml.contains(base + "government")) {
+            return null;
+        }
+        com.argutus.factions.model.Constitution c = new com.argutus.factions.model.Constitution(
+                yaml.getString(base + "government", "monarchy"),
+                yaml.getString(base + "doc-kind", "BINDING"),
+                com.argutus.factions.model.Constitution.AdoptedVia.valueOf(
+                        yaml.getString(base + "adopted-via", "MIGRATION")),
+                yaml.getLong(base + "adopted-at", 0));
+        c.setReviewPending(yaml.getBoolean(base + "review-pending", false));
+        c.setSunsetExtensions(yaml.getInt(base + "sunset-extensions", 0));
+        ConfigurationSection amSec = yaml.getConfigurationSection(base + "amendments");
+        if (amSec != null) {
+            List<String> keys = new ArrayList<>(amSec.getKeys(false));
+            keys.sort(java.util.Comparator.comparingInt(Integer::parseInt));
+            for (String k : keys) {
+                String ab = base + "amendments." + k + ".";
+                c.amendments().add(new com.argutus.factions.model.Constitution.Amendment(
+                        yaml.getString(ab + "article", ""), yaml.getString(ab + "text", ""),
+                        yaml.getString(ab + "via", ""), yaml.getLong(ab + "at", 0)));
+            }
+        }
+        if (yaml.contains(base + "pending.article")) {
+            c.setPendingAmendment(new com.argutus.factions.model.Constitution.PendingAmendment(
+                    yaml.getString(base + "pending.article", ""), yaml.getString(base + "pending.text", ""),
+                    yaml.getString(base + "pending.via", ""), yaml.getLong(base + "pending.apply-at", 0),
+                    yaml.getString(base + "pending.proposer", "")));
+        }
+        if (withArchived) {
+            ConfigurationSection arSec = yaml.getConfigurationSection(base + "archived");
+            if (arSec != null) {
+                List<String> keys = new ArrayList<>(arSec.getKeys(false));
+                keys.sort(java.util.Comparator.comparingInt(Integer::parseInt));
+                for (String k : keys) {
+                    var old = loadConstitution(yaml, base + "archived." + k + ".", false);
+                    if (old != null) c.archived().add(old);
+                }
+            }
+        }
+        return c;
+    }
+
     public void load(FactionManager manager) {
         if (!file.exists()) {
             return;
@@ -265,6 +360,18 @@ public final class FactionStore {
                 f.setUpkeepDebtSince(yaml.getLong(base + "upkeep-debt-since", 0));
                 f.setPresidentTermEnd(yaml.getLong(base + "president-term-end", 0));
                 f.setLuckUntil(yaml.getLong(base + "luck-until", 0));
+                // v1.4.0: succession + constitution.
+                f.setLastLeaderActivity(yaml.getLong(base + "last-leader-activity", 0));
+                String heir = yaml.getString(base + "heir", null);
+                if (heir != null) f.setHeirUuid(UUID.fromString(heir));
+                f.setInterimSince(yaml.getLong(base + "interim-since", 0));
+                f.setSuccessionNoticeSent(yaml.getBoolean(base + "succession-notice-sent", false));
+                f.setSuccessionVotePending(yaml.getBoolean(base + "succession-vote-pending", false));
+                String iDay = yaml.getString(base + "interim-spend-day", "");
+                double iToday = yaml.getDouble(base + "interim-spend-today", 0.0);
+                if (!iDay.isEmpty() && iToday > 0) f.recordInterimSpend(iDay, iToday);
+                for (String h : yaml.getStringList(base + "succession-history")) f.successionHistory().add(h);
+                f.setConstitution(loadConstitution(yaml, base + "constitution.", true));
                 // Phase 2/3/4 faction state.
                 f.setDoctrineId(yaml.getString(base + "doctrine", "none"));
                 f.setDoctrineCooldownUntil(yaml.getLong(base + "doctrine-cooldown-until", 0));
@@ -376,6 +483,13 @@ public final class FactionStore {
                 FactionManager.WarData war = new FactionManager.WarData();
                 war.since = yaml.getLong("wars." + key + ".since", System.currentTimeMillis());
                 war.lastAction = yaml.getLong("wars." + key + ".last-action", war.since);
+                war.types = yaml.getString("wars." + key + ".types", "TERRITORIAL");
+                war.faithId = yaml.getString("wars." + key + ".faith", "");
+                war.callOpen = yaml.getBoolean("wars." + key + ".call-open", false);
+                war.scoreA = yaml.getDouble("wars." + key + ".score-a", 0.0);
+                war.scoreB = yaml.getDouble("wars." + key + ".score-b", 0.0);
+                war.appliedTerms = yaml.getString("wars." + key + ".applied-terms", "");
+                war.endedAt = yaml.getLong("wars." + key + ".ended-at", 0L);
                 manager.wars().put(key, war);
             }
         }

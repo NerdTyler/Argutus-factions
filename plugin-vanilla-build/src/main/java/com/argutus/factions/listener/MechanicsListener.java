@@ -52,6 +52,9 @@ public final class MechanicsListener implements Listener {
         Faction f = manager.factionOf(event.getPlayer().getUniqueId());
         if (f != null && f.leader().equals(event.getPlayer().getUniqueId())) {
             f.setRegencyAnnounced(false); // ruler is back; Regency (if any) is over
+            // v1.4.0: leader activity + interim reclaim (no reclaim after a completed succession -
+            // by then this player is no longer the leader, so this branch cannot fire for them).
+            manager.onLeaderReturn(f);
             manager.save();
         }
     }

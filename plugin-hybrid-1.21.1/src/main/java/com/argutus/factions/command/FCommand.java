@@ -68,11 +68,48 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("Players only (except /f admin).");
             return true;
         }
+        // v1.4.0: any /f command by the leader counts as leader activity.
+        m().touchLeaderActivity(player.getUniqueId());
         if (args.length == 0) {
-            help(player);
+            // Migration review highlight: once per leader until they read /f constitution.
+            Faction ownF = own(player);
+            if (ownF != null && rank(player, ownF) == Rank.LEADER && ownF.constitution() != null
+                    && ownF.constitution().reviewPending()) {
+                m().msg(player, "&6Your faction's constitution was drafted from your government "
+                        + "when constitutions arrived - read it with &f/f constitution&6. "
+                        + "Gates don't change until Justice/Phase 9 consume the articles.");
+            }
+            openMenu(player);
             return true;
         }
+        dispatch(player, args);
+        return true;
+    }
+
+    /** Bare /f opens the management GUI; /f help keeps the text list. */
+    private void openMenu(Player player) {
+        if (plugin.menu() != null) {
+            plugin.menu().openHub(player);
+        } else {
+            help(player);
+        }
+    }
+
+    /**
+     * GUI entry point (FactionMenu): runs a player subcommand through the
+     * exact same handlers as chat, so every rank/government rule is enforced
+     * identically. Never routes "admin".
+     */
+    public void guiAction(Player player, String... args) {
+        if (args.length == 0 || args[0].equalsIgnoreCase("admin")) {
+            return;
+        }
+        dispatch(player, args);
+    }
+
+    private void dispatch(Player player, String[] args) {
         switch (args[0].toLowerCase()) {
+            case "menu", "gui" -> openMenu(player);
             case "help" -> help(player);
             case "create" -> create(player, args);
             case "disband" -> disband(player);
@@ -127,15 +164,19 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             case "secede" -> secede(player, args);
             case "civilwar" -> civilwar(player, args);
             case "overclaim" -> overclaim(player);
+            case "joinwar" -> joinwar(player, args);
+            case "settlement" -> settlement(player, args);
+            case "heir" -> heir(player, args);
+            case "constitution" -> constitution(player, args);
             default -> {
                 m().msg(player, "&cUnknown command. /f help");
             }
         }
-        return true;
     }
 
     private void help(Player player) {
         String[] lines = {
+                "&e/f &7- open the faction management GUI (every action below is in it)",
                 "&e/f create <name> &7- found a faction (government pick menu)",
                 "&e/f info [faction] &7- faction details   &e/f list &7- all factions",
                 "&e/f invite <player> &7/ &eaccept &7/ &edeny   &e/f join <faction> &7(open factions)",
@@ -146,7 +187,8 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 "&e/f gov <government> &7- change government (500, 7d cooldown)",
                 "&e/f title <title> &7- change style title (100, shares gov cooldown)",
                 "&e/f chat [public|faction|ally] &7- chat channel",
-                "&e/f ally|truce|neutral|peace <faction> &7/ &e/f war <faction>",
+                "&e/f ally|truce|neutral|peace <faction> &7/ &e/f war <faction> [religious] [territorial]",
+                "&e/f joinwar <faction> &7- answer a Call to the Faithful (co-religionists) &7/ &e/f settlement [term] &7- religious-war peace terms",
                 "&e/f vote yes|no &7/ &e/f elect <player> &7(Republic) &7/ &e/f challenge &7(Warband) &7/ &e/f crown &7(Monarchy regency)",
                 "&e/f doctrine [name] &7- view/change the faction doctrine (250, 7d cooldown)",
                 "&e/f coup [palace|sign|stepdown|vote|refuse] &7/ &e/f revolt &7/ &e/f exile|pardon <player>",
@@ -155,6 +197,8 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 "&e/f rite &7(Theocracy) &7/ &e/f deputy <player> &7(Fascist) &7/ &e/f board &7(Oligarchy) &7/ &e/f council &7(Technocracy)",
                 "&e/f secede <name> &7(Feudal lord) &7/ &e/f civilwar amnesty|exile|survive &7/ &e/f overclaim &7(war only)",
                 "&e/f desc <text> &7/ &erename <name> &7/ &eopen &7/ &eclose &7/ &edisband",
+                "&e/f heir <player> &7- name your succession heir (leader) &7/ &e/f heir clear",
+                "&e/f constitution &7- read your constitution &7/ &e/f constitution amend <article> <text>",
         };
         for (String line : lines) {
             player.sendMessage(FactionManager.color(line));
@@ -258,11 +302,216 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                     .append(f.rankOf(member).display()).append(")");
         }
         player.sendMessage(FactionManager.color("&7Members: &f" + members));
+        player.sendMessage(FactionManager.color("&7Heir: &f"
+                + (f.heirUuid() == null ? "(none)" : FactionManager.nameOf(f.heirUuid()))
+                + " &7| Constitution: &f" + (f.constitution() == null ? "(none)"
+                        : f.constitution().docKind() + " (" + f.constitution().adoptedVia() + ")")
+                + " &7- /f constitution"));
+        if (f.interimSince() > 0) {
+            player.sendMessage(FactionManager.color("&eINTERIM: an officer council holds capped powers "
+                    + "while the leader is absent."));
+        }
+        if (!f.successionHistory().isEmpty()) {
+            player.sendMessage(FactionManager.color("&7Successions on record: &f"
+                    + f.successionHistory().size() + " &7(last by "
+                    + f.successionHistory().get(f.successionHistory().size() - 1).split("\\|")[3] + ")"));
+        }
         if (m().isRegency(f)) {
             player.sendMessage(FactionManager.color("&cThis Monarchy is in REGENCY - buffs off, upkeep +25%."));
         }
         if (f.inTransition(System.currentTimeMillis())) {
             player.sendMessage(FactionManager.color("&eGovernment transition in progress - buffs are off."));
+        }
+    }
+
+    // ---------- v1.4.0: succession heir + constitution ----------
+
+    private void heir(Player player, String[] args) {
+        if (needFaction(player)) return;
+        Faction f = own(player);
+        if (args.length < 2) {
+            m().msg(player, "Heir: " + (f.heirUuid() == null ? "&7(none - the government fallback rule applies)"
+                    : "&f" + FactionManager.nameOf(f.heirUuid())) + " &7- set with /f heir <player> (leader only)");
+            return;
+        }
+        if (rank(player, f) != Rank.LEADER) {
+            m().msg(player, "&cOnly the leader names an heir.");
+            return;
+        }
+        if (args[1].equalsIgnoreCase("clear")) {
+            f.setHeirUuid(null);
+            m().save();
+            m().msg(player, "Heir cleared. The government fallback rule applies.");
+            return;
+        }
+        UUID target = null;
+        for (UUID member : f.members().keySet()) {
+            if (FactionManager.nameOf(member).equalsIgnoreCase(args[1])) target = member;
+        }
+        if (target == null) {
+            m().msg(player, "&cYour heir must be a member of the faction: " + args[1]);
+            return;
+        }
+        if (target.equals(player.getUniqueId())) {
+            m().msg(player, "&cYou cannot be your own heir.");
+            return;
+        }
+        f.setHeirUuid(target);
+        m().save();
+        m().announce(f, "&e" + player.getName() + " named &f" + FactionManager.nameOf(target)
+                + " &eas heir - they succeed first if the leader falls silent for "
+                + plugin.getConfig().getInt("succession.succession-days", 30) + " days.");
+    }
+
+    private void constitution(Player player, String[] args) {
+        if (needFaction(player)) return;
+        Faction f = own(player);
+        if (f.constitution() == null) {
+            m().generateConstitution(f, com.argutus.factions.model.Constitution.AdoptedVia.MIGRATION);
+            m().save();
+        }
+        var c = f.constitution();
+        if (args.length >= 2 && args[1].equalsIgnoreCase("amend")) {
+            amendConstitution(player, f, args);
+            return;
+        }
+        // Reading it clears the one-time migration review flag for the leader.
+        if (rank(player, f) == Rank.LEADER && c.reviewPending()) {
+            c.setReviewPending(false);
+            m().save();
+        }
+        var kind = com.argutus.factions.logic.ConstitutionMath.docKind(f.governmentId());
+        player.sendMessage(FactionManager.color("&6=== The Constitution of " + f.name()
+                + " &7(" + f.governmentId() + ") &6==="));
+        player.sendMessage(FactionManager.color("&7Kind: &f" + c.docKind() + " &7| Adopted: &f"
+                + c.adoptedVia() + " &7| " + com.argutus.factions.logic.ConstitutionText.docKindNote(kind)));
+        if (c.reviewPending()) {
+            player.sendMessage(FactionManager.color("&6Drafted by migration from your current government. "
+                    + "Gates don't change until Justice/Phase 9 consume the articles."));
+        }
+        for (int book = 1; book <= 6; book++) {
+            player.sendMessage(FactionManager.color("&eBook " + com.argutus.factions.logic.ConstitutionText.roman(book)
+                    + " - " + com.argutus.factions.logic.ConstitutionText.BOOK_TITLES[book]));
+            for (var a : com.argutus.factions.logic.ConstitutionText.book(f.governmentId(), book)) {
+                String suffix = "";
+                for (var am : c.amendments()) {
+                    if (am.article().equalsIgnoreCase(a.id())) suffix = " &8[amended: " + am.text() + "]";
+                }
+                player.sendMessage(FactionManager.color("&f" + a.citation() + " &7(" + a.id() + ") &e"
+                        + a.title() + "&f: " + a.text() + suffix));
+            }
+        }
+        if (!c.amendments().isEmpty()) {
+            player.sendMessage(FactionManager.color("&eAmendments:"));
+            for (var am : c.amendments()) {
+                player.sendMessage(FactionManager.color("&7- " + am.article() + ": &f" + am.text()
+                        + " &8(" + am.via() + ")"));
+            }
+        }
+        if (c.pendingAmendment() != null) {
+            player.sendMessage(FactionManager.color("&ePending amendment: &f" + c.pendingAmendment().article()
+                    + " &7takes effect " + new java.util.Date(c.pendingAmendment().applyAt())));
+        }
+        if (c.sunsetExtensions() > 0) {
+            player.sendMessage(FactionManager.color("&7Emergency extensions used: &f" + c.sunsetExtensions()));
+        }
+        if (!c.archived().isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (var old : c.archived()) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(old.government()).append(" (").append(old.docKind()).append(", ")
+                        .append(old.amendments().size()).append(" amendments)");
+            }
+            player.sendMessage(FactionManager.color("&7Archived constitutions: &f" + sb));
+        }
+        player.sendMessage(FactionManager.color("&7Amend with &f/f constitution amend <article> <text>"));
+    }
+
+    private void amendConstitution(Player player, Faction f, String[] args) {
+        var c = f.constitution();
+        if (args.length < 4) {
+            m().msg(player, "&cUsage: /f constitution amend <articleId> <text...>");
+            return;
+        }
+        String article = args[2].toLowerCase();
+        String text = String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length));
+        if (text.length() > 200) text = text.substring(0, 200);
+        // Interim council cannot amend.
+        if (f.interimSince() > 0) {
+            m().msg(player, "&cThe interim officer council cannot amend the constitution.");
+            return;
+        }
+        // Eternity clauses refuse everywhere.
+        if (com.argutus.factions.logic.ConstitutionMath.isEternityClause(f.governmentId(), article)) {
+            m().msg(player, "&cThat article is ENTRENCHED - an eternity clause. It cannot be amended away.");
+            return;
+        }
+        var rule = com.argutus.factions.logic.ConstitutionMath.amendmentRule(f.governmentId());
+        switch (rule) {
+            case CUSTOM -> { m().msg(player, "&cThe warband's code is UNWRITTEN - there is nothing to amend. Win it by challenge-right instead."); return; }
+            case NONE -> { m().msg(player, "&cThese principles are NON-BINDING - nobody can amend what binds nobody. Persuade the commune."); return; }
+            default -> { }
+        }
+        switch (rule) {
+            case LEADER_DECREE, CROWN_DECREE -> {
+                if (rank(player, f) != Rank.LEADER) { m().msg(player, "&cOnly the leader amends by decree."); return; }
+                m().applyAmendment(f, article, text, rule.name(), player.getName());
+                m().msg(player, "Amendment decreed.");
+            }
+            case OATH_RENEGOTIATION -> {
+                if (rank(player, f) != Rank.LEADER) { m().msg(player, "&cOnly the lord amends - by renegotiating the oath."); return; }
+                m().applyAmendment(f, article, text, rule.name(), player.getName());
+                m().msg(player, "The oath is renegotiated - the amendment stands.");
+            }
+            case COUNCIL_EXTENSION -> {
+                if (rank(player, f) != Rank.LEADER) { m().msg(player, "&cOnly the leader extends the emergency charter."); return; }
+                c.setSunsetExtensions(c.sunsetExtensions() + 1);
+                m().applyAmendment(f, article, text, rule.name(), player.getName());
+                m().msg(player, "Emergency extension #" + c.sunsetExtensions() + " recorded with the amendment.");
+            }
+            case TENET_BOUND -> {
+                if (rank(player, f) != Rank.LEADER) { m().msg(player, "&cOnly the head of the faith amends."); return; }
+                // Tenet checking lights up with ArgutusFaith; the live gate is the eternity article above.
+                m().applyAmendment(f, article, text, rule.name(), player.getName());
+                m().msg(player, "Amendment stands - it does not touch the tenets.");
+            }
+            case PROPERTY_ENTRENCHED -> {
+                if (m().activeVoteFor(f) != null) { m().msg(player, "&cA vote is already running."); return; }
+                java.util.List<UUID> board = m().boardOf(f);
+                if (board.isEmpty()) { m().applyAmendment(f, article, text, rule.name(), player.getName()); return; }
+                Vote v = m().startVote(f, Vote.Type.AMENDMENT, player.getUniqueId(),
+                        article + "|" + text, "Board vote: amend " + article + " - " + text, 60L * 60 * 1000);
+                v.eligibleVoters().addAll(board);
+                m().save();
+                m().msg(player, "Board amendment vote started (property is entrenched - the owners decide).");
+            }
+            case COUNCIL_SCORE -> {
+                if (!rank(player, f).atLeast(Rank.OFFICER) && !f.council().contains(player.getUniqueId())) {
+                    m().msg(player, "&cOfficers and the Council propose amendments."); return;
+                }
+                if (m().activeVoteFor(f) != null) { m().msg(player, "&cA vote is already running."); return; }
+                Vote v = m().startVote(f, Vote.Type.AMENDMENT, player.getUniqueId(),
+                        article + "|" + text, "Council vote: amend " + article + " - " + text, 60L * 60 * 1000);
+                for (Map.Entry<UUID, Faction.MemberData> e : f.members().entrySet()) {
+                    if (e.getValue().rank.atLeast(Rank.OFFICER)) v.eligibleVoters().add(e.getKey());
+                }
+                v.eligibleVoters().addAll(f.council());
+                m().save();
+                m().msg(player, "Council amendment vote started.");
+            }
+            case SUPERMAJORITY_DELAY, ASSEMBLY_SUPERMAJORITY -> {
+                if (m().activeVoteFor(f) != null) { m().msg(player, "&cA vote is already running."); return; }
+                if (c.pendingAmendment() != null) { m().msg(player, "&cAn amendment is already pending its delay."); return; }
+                Vote v = m().startVote(f, Vote.Type.AMENDMENT, player.getUniqueId(),
+                        article + "|" + text, "Amendment (2/3 supermajority): " + article + " - " + text,
+                        24L * 60 * 60 * 1000);
+                v.setRequiredYesFraction(2.0 / 3.0);
+                m().save();
+                m().msg(player, rule == com.argutus.factions.logic.ConstitutionMath.AmendmentRule.SUPERMAJORITY_DELAY
+                        ? "Amendment vote started - if it passes by 2/3 it applies after the delay."
+                        : "Assembly amendment vote started - 2/3 of votes cast required.");
+            }
+            default -> m().msg(player, "&cThis government has no amendment path.");
         }
     }
 
@@ -789,6 +1038,13 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         if (amount <= 0) {
             return;
         }
+        // v1.4.0 interim cap: direct withdrawals are the council's main spend path.
+        if (f.interimSince() > 0 && !m().interimSpendAllowed(f, amount)) {
+            m().msg(player, "&cInterim cap: the officer council may spend at most "
+                    + FactionManager.money(plugin.getConfig().getDouble("succession.interim-treasury-cap", 200))
+                    + "/day from the treasury.");
+            return;
+        }
         GovernmentModule gov = m().govOf(f);
         // Feudal: a lord withdraws from their OWN fief fund, not the royal treasury.
         if (gov != null && "feudal".equals(gov.id()) && rank(player, f) != Rank.LEADER
@@ -846,6 +1102,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 m().msg(player, "&cTreasury is short.");
                 return;
             }
+            m().noteInterimSpend(f, amount);
             m().deposit(player.getUniqueId(), amount);
             m().save();
             m().msg(player, "Withdrew " + FactionManager.money(amount) + " (Council authority).");
@@ -858,6 +1115,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 double already = f.presidentSpendOn(today);
                 if (already + amount <= republic.presidentSoloSpendPerDay()) {
                     if (f.treasury().withdraw(amount)) {
+                        m().noteInterimSpend(f, amount);
                         f.recordPresidentSpend(today, amount);
                         m().deposit(player.getUniqueId(), amount);
                         m().save();
@@ -889,6 +1147,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             m().msg(player, "&cTreasury is short.");
             return;
         }
+        m().noteInterimSpend(f, amount);
         m().deposit(player.getUniqueId(), amount);
         m().save();
         m().msg(player, "Withdrew " + FactionManager.money(amount) + ". Treasury: "
@@ -1077,6 +1336,14 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 return;
             }
         }
+        if (relation == Relation.TRUCE && m().relationBetween(f, target) == Relation.ENEMY) {
+            FactionManager.WarData wd = m().warData(f, target);
+            if (wd != null && wd.isReligious() && wd.appliedTerms.isEmpty()
+                    && com.argutus.factions.logic.ReligiousWarMath.winnerSide(wd.scoreA, wd.scoreB) != 0) {
+                m().msg(player, "&eNote: this religious war has a winner but no settlement term was chosen. "
+                        + "Settlement terms must be applied with /f settlement <term> BEFORE peace - they are now lost.");
+            }
+        }
         m().setRelation(f, target, relation);
         m().announce(f, "Relation with " + target.name() + " is now " + relation.name() + ".");
         m().announce(target, f.name() + " set their relation with you to " + relation.name() + ".");
@@ -1100,6 +1367,43 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         if ("anarchist".equals(f.governmentId())) {
             m().msg(player, "&cAn Anarchist Free Association cannot declare formal war. Members PvP as individuals.");
             return;
+        }
+        // ---- Religious war pre-validation (ArgutusFaith) ----
+        boolean religious = false, dual = false;
+        for (int i = 2; i < args.length; i++) {
+            if (args[i].equalsIgnoreCase("religious")) religious = true;
+            if (args[i].equalsIgnoreCase("territorial")) dual = true;
+        }
+        String faithId = "";
+        if (religious) {
+            if (!m().faithHook().available()) {
+                m().msg(player, "&cReligious wars require ArgutusFaith, which is not present on this server.");
+                return;
+            }
+            List<String> cbs = m().faithHook().religiousCBs(f.id(), target.id());
+            if (cbs.isEmpty()) {
+                m().msg(player, "&cNo religious casus belli against " + target.name() + ".");
+                return;
+            }
+            String stateFaith = m().faithHook().stateFaithOf(f.id());
+            String majorityFaith = m().faithHook().majorityFaithOf(f.id());
+            // CB lines are "KEY: text" evidence and do not carry a faith id; the CB faith is
+            // therefore taken as the declarer's state faith, falling back to its majority faith.
+            faithId = !stateFaith.isEmpty() ? stateFaith : majorityFaith;
+            var gate = com.argutus.factions.logic.ReligiousWarMath.declarationGate(
+                    stateFaith, majorityFaith, "theocracy".equals(f.governmentId()), faithId);
+            if (!gate.allowed()) {
+                m().msg(player, "&c" + gate.reason());
+                return;
+            }
+            m().msg(player, "&eReligious casus belli against " + target.name() + ":");
+            for (String line : cbs) m().msg(player, "&7- " + line);
+            double total = m().religiousDeclarationTotal(f);
+            if (!f.treasury().canAfford(total)) {
+                m().msg(player, "&cThe treasury cannot afford the " + FactionManager.money(total)
+                        + " religious-war declaration (declaration + Call to the Faithful).");
+                return;
+            }
         }
         if (gov != null && gov.warMode() == GovernmentModule.DecisionMode.VOTE) {
             if (!rank(player, f).atLeast(Rank.OFFICER)) {
@@ -1132,7 +1436,8 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 eligible = new ArrayList<>(f.council());
             }
             Vote v = m().startVote(f, Vote.Type.WAR, player.getUniqueId(), target.id().toString(),
-                    "Declare war on " + target.name(), window);
+                    (religious ? "Declare RELIGIOUS war on " : "Declare war on ") + target.name(), window);
+            if (religious) m().setPendingReligiousWar(f.id(), faithId, dual);
             if (eligible != null) {
                 v.eligibleVoters().addAll(eligible);
             }
@@ -1152,6 +1457,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             }
             Vote v = m().startVote(f, Vote.Type.WAR, player.getUniqueId(), target.id().toString(),
                     "Officers' vote: declare war on " + target.name(), 60L * 60 * 1000);
+            if (religious) m().setPendingReligiousWar(f.id(), faithId, dual);
             for (Map.Entry<UUID, Faction.MemberData> e : f.members().entrySet()) {
                 if (e.getValue().rank.atLeast(Rank.OFFICER)) {
                     v.eligibleVoters().add(e.getKey());
@@ -1164,7 +1470,123 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             m().msg(player, "&cOnly the leader declares war.");
             return;
         }
+        if (religious) {
+            double total = m().religiousDeclarationTotal(f);
+            if (!f.treasury().withdraw(total)) {
+                m().msg(player, "&cThe treasury cannot afford the " + FactionManager.money(total) + " religious-war declaration.");
+                return;
+            }
+            java.util.Set<String> types = dual
+                    ? java.util.Set.of("RELIGIOUS", "TERRITORIAL") : java.util.Set.of("RELIGIOUS");
+            // v1: every religious declaration opens a Call to the Faithful (free for Theocracies, paid by others above).
+            m().declareWar(f, target, player.getName(), types, faithId, true);
+            return;
+        }
         m().declareWar(f, target, player.getName());
+    }
+
+    /** Answer a Call to the Faithful: join an open-call religious war on the declarer's side. */
+    private void joinwar(Player player, String[] args) {
+        if (needFaction(player)) return;
+        Faction f = own(player);
+        if (rank(player, f) != Rank.LEADER) { m().msg(player, "&cOnly the leader answers a Call to the Faithful."); return; }
+        if (args.length < 2) { m().msg(player, "&cUsage: /f joinwar <faction waging an open-call religious war>"); return; }
+        Faction belligerent = m().byName(args[1]);
+        if (belligerent == null || belligerent.id().equals(f.id())) { m().msg(player, "&cFaction not found."); return; }
+        if (!m().faithHook().available()) { m().msg(player, "&cReligious wars require ArgutusFaith, which is not present."); return; }
+        Faction target = null;
+        FactionManager.WarData war = null;
+        for (Map.Entry<String, FactionManager.WarData> e : m().wars().entrySet()) {
+            if (!e.getKey().contains(belligerent.id().toString())) continue;
+            FactionManager.WarData w = e.getValue();
+            if (!w.isReligious() || !w.callOpen) continue;
+            String[] ids = e.getKey().split("\\|");
+            UUID otherId = UUID.fromString(ids[0].equals(belligerent.id().toString()) ? ids[1] : ids[0]);
+            Faction other = m().byId(otherId);
+            if (other != null && !other.id().equals(f.id())) { target = other; war = w; break; }
+        }
+        if (target == null) { m().msg(player, "&c" + belligerent.name() + " has no open-call religious war you can join."); return; }
+        if (m().relationBetween(f, target) == Relation.ENEMY) { m().msg(player, "&cYou are already at war with " + target.name() + "."); return; }
+        String stateFaith = m().faithHook().stateFaithOf(f.id());
+        String majorityFaith = m().faithHook().majorityFaithOf(f.id());
+        if (!com.argutus.factions.logic.ReligiousWarMath.joinEligible(stateFaith, majorityFaith, war.faithId)) {
+            m().msg(player, "&cOnly co-religionists of " + m().faithHook().religionName(war.faithId)
+                    + " may answer this Call to the Faithful. Your faith does not match.");
+            return;
+        }
+        double cost = plugin.getConfig().getDouble("war.religious-join-cost", 100);
+        if (!f.treasury().withdraw(cost)) { m().msg(player, "&cThe treasury cannot afford the " + FactionManager.money(cost) + " war-joining cost."); return; }
+        m().declareWar(f, target, player.getName(), java.util.Set.of("RELIGIOUS"), war.faithId, false);
+        m().announce(belligerent, "&e" + f.name() + " answered the Call to the Faithful against " + target.name() + "!");
+    }
+
+    private static final List<String> SETTLEMENT_TERMS = List.of("TEMPLE_HANDOVER", "HOLY_SITE_CUSTODIANSHIP",
+            "FORCED_FREEDOM", "FORCED_CONVERSION", "REPARATIONS", "PRISONER_RELEASE");
+
+    /** Religious-war settlement. v1: terms are chosen by the winner's leader BEFORE peace (see SPEC). */
+    private void settlement(Player player, String[] args) {
+        if (needFaction(player)) return;
+        Faction f = own(player);
+        if (rank(player, f) != Rank.LEADER) { m().msg(player, "&cOnly the leader settles a religious war."); return; }
+        // Find this faction's religious wars.
+        List<Map.Entry<Faction, FactionManager.WarData>> mine = new ArrayList<>();
+        for (Map.Entry<String, FactionManager.WarData> e : m().wars().entrySet()) {
+            if (!e.getKey().contains(f.id().toString()) || !e.getValue().isReligious()) continue;
+            String[] ids = e.getKey().split("\\|");
+            Faction other = m().byId(UUID.fromString(ids[0].equals(f.id().toString()) ? ids[1] : ids[0]));
+            if (other != null) mine.add(Map.entry(other, e.getValue()));
+        }
+        if (mine.isEmpty()) { m().msg(player, "&cYour faction is not in a religious war."); return; }
+        if (args.length < 2) {
+            m().msg(player, "&eReligious-war settlement terms: &f" + String.join(", ", SETTLEMENT_TERMS));
+            for (Map.Entry<Faction, FactionManager.WarData> e : mine) {
+                FactionManager.WarData w = e.getValue();
+                String key = FactionManager.pairKey(f.id(), e.getKey().id());
+                double myScore = w.scoreFor(key, f.id());
+                double theirScore = w.scoreFor(key, e.getKey().id());
+                m().msg(player, "&7vs " + e.getKey().name() + " (" + m().faithHook().religionName(w.faithId)
+                        + "): score " + FactionManager.money(myScore) + " - " + FactionManager.money(theirScore)
+                        + (myScore > theirScore ? " &a(you are winning - /f settlement <term>)" : " &c(not winning)")
+                        + (w.appliedTerms.isEmpty() ? "" : " &7applied: " + w.appliedTerms));
+            }
+            m().msg(player, "&7Terms must be applied BEFORE /f peace. REPARATIONS moves "
+                    + FactionManager.money(plugin.getConfig().getDouble("war.faith-reparations", 500)) + " from the loser's treasury (via ArgutusFaith).");
+            return;
+        }
+        String term = args[1].toUpperCase();
+        if (!SETTLEMENT_TERMS.contains(term)) { m().msg(player, "&cUnknown term. /f settlement lists the terms."); return; }
+        if (!m().faithHook().available()) { m().msg(player, "&cArgutusFaith is not present - settlements cannot be applied."); return; }
+        for (Map.Entry<Faction, FactionManager.WarData> e : mine) {
+            Faction loser = e.getKey();
+            FactionManager.WarData w = e.getValue();
+            String key = FactionManager.pairKey(f.id(), loser.id());
+            double myScore = w.scoreFor(key, f.id());
+            double theirScore = w.scoreFor(key, loser.id());
+            if (myScore <= theirScore) continue; // not the winner of this war
+            if (!com.argutus.factions.logic.ReligiousWarMath.canApplyTerm(w.appliedTerms, term)) {
+                m().msg(player, "&c" + term + " cannot be applied to the war with " + loser.name()
+                        + " (already applied, or mutually exclusive with an applied term).");
+                return;
+            }
+            if (term.equals("FORCED_CONVERSION") && !com.argutus.factions.logic.ReligiousWarMath.overwhelming(
+                    myScore, theirScore,
+                    plugin.getConfig().getDouble("war.forced-conversion-score-ratio", 2.0),
+                    plugin.getConfig().getDouble("war.forced-conversion-min-score", 50))) {
+                m().msg(player, "&cFORCED_CONVERSION requires an overwhelming victory (score ratio "
+                        + plugin.getConfig().getDouble("war.forced-conversion-score-ratio", 2.0) + "x, min score "
+                        + FactionManager.money(plugin.getConfig().getDouble("war.forced-conversion-min-score", 50)) + ").");
+                return;
+            }
+            String result = m().faithHook().applyReligiousSettlement(term, f.id(), loser.id(), w.faithId);
+            w.addAppliedTerm(term);
+            m().save();
+            String line = "&eSettlement term &f" + term + "&e imposed by " + f.name() + " on " + loser.name()
+                    + (result == null || result.isEmpty() ? "." : ": " + result);
+            m().announce(f, line);
+            m().announce(loser, line);
+            return;
+        }
+        m().msg(player, "&cYou are not the winning side of any religious war - only the winner's leader imposes terms.");
     }
 
     private void vote(Player player, String[] args) {
@@ -1714,13 +2136,13 @@ public final class FCommand implements CommandExecutor, TabCompleter {
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> out = new ArrayList<>();
         if (args.length == 1) {
-            for (String s : List.of("help", "create", "disband", "info", "list", "invite", "accept", "deny",
+            for (String s : List.of("menu", "gui", "help", "create", "disband", "info", "list", "invite", "accept", "deny",
                     "join", "leave", "kick", "promote", "demote", "claim", "unclaim", "claims", "home",
                     "sethome", "desc", "rename", "open", "close", "tax", "settax", "deposit", "withdraw",
                     "balance", "gov", "title", "chat", "ally", "truce", "neutral", "war", "peace", "vote",
                     "elect", "challenge", "crown", "doctrine", "coup", "revolt", "exile", "pardon", "spy",
                     "watch", "composition", "rite", "deputy", "board", "council", "secede", "civilwar",
-                    "overclaim", "admin")) {
+                    "overclaim", "joinwar", "settlement", "heir", "constitution", "admin")) {
                 if (s.startsWith(args[0].toLowerCase())) {
                     out.add(s);
                 }

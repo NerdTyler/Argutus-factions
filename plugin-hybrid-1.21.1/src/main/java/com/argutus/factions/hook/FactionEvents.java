@@ -39,6 +39,12 @@ public final class FactionEvents {
                 aggressor.name() + " declared war on " + target.name());
     }
 
+    public static void religiousWarDeclared(JavaPlugin plugin, Faction aggressor, Faction target, String actorName, String faithId) {
+        emit(plugin, "religious_war_declared", aggressor, actorName,
+                aggressor.name() + " declared a RELIGIOUS war on " + target.name()
+                        + " (faith: " + (faithId == null || faithId.isEmpty() ? "?" : faithId) + ")");
+    }
+
     public static void coup(JavaPlugin plugin, Faction f, UUID newLeader, String leaderName) {
         emit(plugin, "coup", f, leaderName,
                 "Coup in " + f.name() + ": " + leaderName + " takes power");
@@ -52,6 +58,28 @@ public final class FactionEvents {
     public static void civilWarStart(JavaPlugin plugin, Faction loyalists, Faction rebels) {
         emit(plugin, "civil_war_start", loyalists, null,
                 "Civil war: " + rebels.name() + " rebels against " + loyalists.name());
+    }
+
+    public static void succession(JavaPlugin plugin, Faction f, String actorName, String detail) {
+        emit(plugin, "succession", f, actorName, detail);
+    }
+
+    public static void successionNotice(JavaPlugin plugin, Faction f, String detail) {
+        emit(plugin, "succession_notice", f, null, detail);
+    }
+
+    public static void successionInterim(JavaPlugin plugin, Faction f, String detail) {
+        emit(plugin, "succession_interim", f, null, detail);
+    }
+
+    public static void successionReclaim(JavaPlugin plugin, Faction f, String leaderName) {
+        emit(plugin, "succession_reclaim", f, leaderName,
+                "The leader of " + f.name() + " returned during the interim - the officer council stands down.");
+    }
+
+    public static void constitutionAmended(JavaPlugin plugin, Faction f, String actorName, String article, String via) {
+        emit(plugin, "constitution_amended", f, actorName,
+                f.name() + " amended " + article + " (" + via + ")");
     }
 
     public static void civilWarEnd(JavaPlugin plugin, Faction winner, Faction loser, String how) {

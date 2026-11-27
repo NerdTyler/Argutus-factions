@@ -6,10 +6,30 @@ tax-time: "04:00"
 
 member-cap-base: 25
 
+# Succession (v1.4.0): leader inactivity ladder. The returning leader
+# reclaims automatically any time during the interim, up to the moment
+# succession completes (the grace window); after completion there is
+# no auto-reclaim. Interim = officer council with capped powers.
+succession:
+  notice-days: 7
+  interim-days: 14
+  succession-days: 30
+  grace-days: 7
+  interim-treasury-cap: 200   # per-day treasury spend cap under an interim council
+
+# Constitutions (v1.4.0).
+constitution:
+  amendment-delay-hours: 24   # SUPERMAJORITY_DELAY (republic) amendments apply after this delay
+
 land:
   claim-base: 10
   claim-per-member: 5
-  claim-cost: 50
+  claim-cost: 50              # legacy fallback (default for tier3 when the tier keys are absent)
+  # Tiered claim cost by chunks already held (2026-11-27, mirrors the upkeep tiers):
+  # holding 0-9 -> tier1, 10-19 -> tier2, 20+ -> tier3. Founding home chunk is always free.
+  claim-cost-tier1: 25
+  claim-cost-tier2: 40
+  claim-cost-tier3: 50
   contiguity-required: true
   upkeep-tier1-chunks: 20     # chunks 1..20
   upkeep-tier1-rate: 2
@@ -42,6 +62,15 @@ protection:
 war:
   lapse-days: 7
   truce-max-days-warband: 3
+  # Religious wars (ArgutusFaith integration, v1.3.0). Costs are treasury charges.
+  religious-declare-cost: 250
+  religious-theocracy-cost-multiplier: 0.5
+  call-to-the-faithful-cost: 250
+  religious-join-cost: 100
+  faith-reparations: 500
+  forced-conversion-score-ratio: 2.0
+  forced-conversion-min-score: 50
+  settlement-window-hours: 24
 
 # Doctrines (flavor layer): one per faction, change cost + cooldown.
 doctrines:
