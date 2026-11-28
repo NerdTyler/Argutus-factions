@@ -176,6 +176,8 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             case "military", "army" -> military(player, args);
             case "mercenary", "merc" -> mercenary(player);
             case "constitution" -> constitution(player, args);
+            case "tradition", "traditions" -> tradition(player, args);
+            case "veto" -> veto(player, args);
             default -> {
                 m().msg(player, "&cUnknown command. /f help");
             }
@@ -196,7 +198,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 "&e/f gov <government> &7- change government (500, 7d cooldown)",
                 "&e/f title <title> &7- change style title (100, shares gov cooldown)",
                 "&e/f chat [public|faction|ally] &7- chat channel",
-                "&e/f ally|truce|neutral|peace <faction> &7/ &e/f war <faction> [religious] [territorial]",
+                "&e/f ally|truce|neutral|peace <faction> &7/ &e/f war <faction> [religious] [territorial] [letter [channel]] &7- letter = declare BY LETTER via ArgutusLetters (section L7 package; pouch earns ZERO, R61)",
                 "&e/f joinwar <faction> &7- answer a Call to the Faithful (co-religionists) &7/ &e/f settlement [term] &7- religious-war peace terms",
                 "&e/f vote yes|no &7/ &e/f elect <player> &7(Republic) &7/ &e/f challenge &7(Warband) &7/ &e/f crown &7(Monarchy regency)",
                 "&e/f doctrine [name] &7- view/change the faction doctrine (250, 7d cooldown)",
@@ -215,6 +217,11 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 "&e/f military dispatch <DEFEND|PATROL|RAID|ESCORT|GARRISON_RELIEF> <ROE> <target> [commander] &7/ &e/f military reports|parties|approach join|loyal|aside",
                 "&e/f war <faction> goal <TRIBUTE|EXPLOITATION|TOLL|STOCKPILE|ACKNOWLEDGMENT|MONUMENT|FLAG> <detail...> &7- LIMITED war goals (each with its own CB line)",
                 "&e/f mercenary &7- open the mercenary board (ArgutusNPCs door)",
+                "&e/f tradition &7- your traditions, slots, deed progress   &e/f tradition info <id> &7- one tradition",
+                "&e/f tradition take <id> &7/ &e/f tradition founding <id> &7(founder's pick) &7/ &e/f tradition replace <slot> <id>",
+                "&e/f tradition visibility public|hidden &7- R39: who may read your held traditions (leader)",
+                "&e/f tradition propose <id> &7- Anarchist general assembly: propose a take/replacement by consensus (R40)",
+                "&e/f veto &7- first-refusal vetoes over your discoveries   &e/f veto release &7- release the veto on the chunk you stand in (holder)",
         };
         for (String line : lines) {
             player.sendMessage(FactionManager.color(line));
@@ -279,6 +286,19 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 + (f.compositionRace() != null ? " (" + f.compositionRace() + " "
                 + Math.round(f.compositionShare() * 100) + "%)" : "")
                 + " &7| Watch: &f" + (plugin.politics().watchActive(f) ? "on" : "off")));
+        if (m().traditionsVisibleTo(f, player.getUniqueId())) {
+            StringBuilder tr = new StringBuilder();
+            for (var slot : f.traditions()) {
+                if (tr.length() > 0) tr.append(", ");
+                var tt = com.argutus.factions.logic.TraditionMath.Trad.byId(slot.traditionId());
+                tr.append(tt != null ? tt.display : slot.traditionId());
+            }
+            player.sendMessage(FactionManager.color("&7Traditions: &f" + (tr.length() == 0 ? "(none yet)" : tr.toString())
+                    + " &7(" + f.traditions().size() + "/" + m().traditionSlots(f) + " slots, "
+                    + com.argutus.factions.logic.TraditionMath.tierName(m().traditionPopulation(f)) + " tier)"));
+        } else {
+            player.sendMessage(FactionManager.color("&7Traditions: &8(hidden - this faction keeps its identity behind espionage)"));
+        }
         player.sendMessage(FactionManager.color("&7Prestige: &f" + f.military().prestige()
                 + " (" + com.argutus.factions.logic.PrestigeMath.rating(f.military().prestige()) + ")"
                 + " &7| Army: &f" + f.military().activeSoldiers() + " standing"
@@ -1475,9 +1495,23 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         }
         // ---- Religious war pre-validation (ArgutusFaith) ----
         boolean religious = false, dual = false;
+        // ---- Diplomacy FORM choice (Letters section L14, Phase 10 Job 5):
+        // "letter" + an optional Letters channel. INSTANT (no flag) is byte-identical to before.
+        boolean letter = false;
+        String letterChannel = "CONTRACT_COURIER";
         for (int i = 2; i < args.length; i++) {
             if (args[i].equalsIgnoreCase("religious")) religious = true;
             if (args[i].equalsIgnoreCase("territorial")) dual = true;
+            if (com.argutus.factions.logic.DiplomacyForm.parse(args[i]) == com.argutus.factions.logic.DiplomacyForm.Form.LETTER) letter = true;
+            String ch = com.argutus.factions.logic.DiplomacyForm.channelFor(args[i]);
+            if (ch != null) letterChannel = ch;
+        }
+        if (letter && !m().lettersHook().present()) {
+            m().msg(player, "&cArgutusLetters is not present - declarations by letter are unavailable. The INSTANT form remains: /f war " + target.name());
+            return;
+        }
+        if (letter && com.argutus.factions.logic.DiplomacyForm.guaranteedChannel(letterChannel)) {
+            m().msg(player, "&eChannel " + letterChannel + ": &c" + com.argutus.factions.logic.DiplomacyForm.r61Warning(letterChannel));
         }
         String faithId = "";
         if (religious) {
@@ -1541,8 +1575,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 eligible = new ArrayList<>(f.council());
             }
             Vote v = m().startVote(f, Vote.Type.WAR, player.getUniqueId(), target.id().toString(),
-                    (religious ? "Declare RELIGIOUS war on " : "Declare war on ") + target.name(), window);
-            if (religious) m().setPendingReligiousWar(f.id(), faithId, dual);
+                    (religious ? "Declare RELIGIOUS war on " : "Declare war on ") + target.name() + (letter ? " (BY LETTER, " + letterChannel + ")" : ""), window);
+            if (letter) m().setPendingLetterWar(f.id(), target.id(), letterChannel);
+            else if (religious) m().setPendingReligiousWar(f.id(), faithId, dual);
             if (eligible != null) {
                 v.eligibleVoters().addAll(eligible);
             }
@@ -1561,8 +1596,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 return;
             }
             Vote v = m().startVote(f, Vote.Type.WAR, player.getUniqueId(), target.id().toString(),
-                    "Officers' vote: declare war on " + target.name(), 60L * 60 * 1000);
-            if (religious) m().setPendingReligiousWar(f.id(), faithId, dual);
+                    "Officers' vote: declare war on " + target.name() + (letter ? " (BY LETTER)" : ""), 60L * 60 * 1000);
+            if (letter) m().setPendingLetterWar(f.id(), target.id(), letterChannel);
+            else if (religious) m().setPendingReligiousWar(f.id(), faithId, dual);
             for (Map.Entry<UUID, Faction.MemberData> e : f.members().entrySet()) {
                 if (e.getValue().rank.atLeast(Rank.OFFICER)) {
                     v.eligibleVoters().add(e.getKey());
@@ -1573,6 +1609,21 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         }
         if (rank(player, f) != Rank.LEADER) {
             m().msg(player, "&cOnly the leader declares war.");
+            return;
+        }
+        if (letter) {
+            // LETTER form: the act is handed to ArgutusLetters' dispatch surface.
+            // No instant declaration, no instant religious charge - the war opens
+            // through the letter's delivery (Letters section L7 package applies).
+            String letterId = m().dispatchDeclarationLetter(player, f, target, letterChannel);
+            if (letterId == null) {
+                m().msg(player, "&cThe declaration letter could not be dispatched: " + m().lettersHook().lastError());
+                return;
+            }
+            m().msg(player, "&6Declaration BY LETTER dispatched to " + target.name() + " (letter " + letterId + ", channel " + letterChannel + ")."
+                    + (religious ? " Religious casus belli was shown above; the war and its costs open on delivery." : ""));
+            m().announce(target, "&e" + f.name() + " has dispatched a declaration of war BY LETTER. It is on the road.");
+            plugin.getLogger().info("GAZETTE|declaration_letter|" + f.name() + "|" + target.name() + "|" + letterId + "|" + letterChannel);
             return;
         }
         if (religious) {
@@ -1626,7 +1677,11 @@ public final class FCommand implements CommandExecutor, TabCompleter {
     }
 
     private static final List<String> SETTLEMENT_TERMS = List.of("TEMPLE_HANDOVER", "HOLY_SITE_CUSTODIANSHIP",
-            "FORCED_FREEDOM", "FORCED_CONVERSION", "REPARATIONS", "PRISONER_RELEASE");
+            "FORCED_FREEDOM", "FORCED_CONVERSION", "REPARATIONS", "PRISONER_RELEASE",
+            // Phase 10 Job 4 (Blockades section B8.4, first door): lifts all the winner's
+            // blockades in that war; may carry an indemnity. Applies to ANY war, not
+            // religious wars only - blockades are not a religious instrument.
+            "LIFT_BLOCKADE");
 
     /** Religious-war settlement. v1: terms are chosen by the winner's leader BEFORE peace (see SPEC). */
     private void settlement(Player player, String[] args) {
@@ -1641,7 +1696,10 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             Faction other = m().byId(UUID.fromString(ids[0].equals(f.id().toString()) ? ids[1] : ids[0]));
             if (other != null) mine.add(Map.entry(other, e.getValue()));
         }
-        if (mine.isEmpty()) { m().msg(player, "&cYour faction is not in a religious war."); return; }
+        if (mine.isEmpty() && (args.length < 2 || !args[1].equalsIgnoreCase("LIFT_BLOCKADE"))) {
+            m().msg(player, "&cYour faction is not in a religious war. (LIFT_BLOCKADE also settles territorial wars: /f settlement LIFT_BLOCKADE [amount])");
+            return;
+        }
         if (args.length < 2) {
             m().msg(player, "&eReligious-war settlement terms: &f" + String.join(", ", SETTLEMENT_TERMS));
             for (Map.Entry<Faction, FactionManager.WarData> e : mine) {
@@ -1656,10 +1714,22 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             }
             m().msg(player, "&7Terms must be applied BEFORE /f peace. REPARATIONS moves "
                     + FactionManager.money(plugin.getConfig().getDouble("war.faith-reparations", 500)) + " from the loser's treasury (via ArgutusFaith).");
+            m().msg(player, "&7LIFT_BLOCKADE [amount] applies to ANY war you are winning (not just religious): it lifts all YOUR blockades in that war; the optional amount is the indemnity the loser pays your treasury.");
+            for (Map.Entry<String, FactionManager.WarData> e : m().wars().entrySet()) {
+                if (!e.getKey().contains(f.id().toString()) || e.getValue().isReligious()) continue;
+                String[] ids = e.getKey().split("\\|");
+                Faction other = m().byId(UUID.fromString(ids[0].equals(f.id().toString()) ? ids[1] : ids[0]));
+                if (other == null) continue;
+                double myS = e.getValue().scoreFor(e.getKey(), f.id());
+                double theirS = e.getValue().scoreFor(e.getKey(), other.id());
+                m().msg(player, "&7vs " + other.name() + " (territorial): score " + FactionManager.money(myS) + " - " + FactionManager.money(theirS)
+                        + (myS > theirS ? " &a(winning - LIFT_BLOCKADE available)" : " &c(not winning)"));
+            }
             return;
         }
         String term = args[1].toUpperCase();
         if (!SETTLEMENT_TERMS.contains(term)) { m().msg(player, "&cUnknown term. /f settlement lists the terms."); return; }
+        if (term.equals("LIFT_BLOCKADE")) { liftBlockadeSettlement(player, f, args); return; }
         if (!m().faithHook().available()) { m().msg(player, "&cArgutusFaith is not present - settlements cannot be applied."); return; }
         for (Map.Entry<Faction, FactionManager.WarData> e : mine) {
             Faction loser = e.getKey();
@@ -1692,6 +1762,69 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             return;
         }
         m().msg(player, "&cYou are not the winning side of any religious war - only the winner's leader imposes terms.");
+    }
+
+
+    /**
+     * LIFT BLOCKADE (Phase 10 Job 4 - Blockades SPEC section B8.4, first door):
+     * a settlement term for ANY war the leader's faction is winning. Lifts all
+     * the WINNER's blockades in that war through Blockades' public surface
+     * (hook contract in hook/BlockadesHook); an optional indemnity
+     * (/f settlement LIFT_BLOCKADE [amount]) moves loser-treasury -> winner-
+     * treasury as the term's price. Chosen BEFORE peace, like every term.
+     */
+    private void liftBlockadeSettlement(Player player, Faction f, String[] args) {
+        if (!m().blockadesHook().present()) {
+            m().msg(player, "&cArgutusBlockades is not present - there are no blockades to lift.");
+            return;
+        }
+        Double requested = null;
+        if (args.length >= 3) {
+            try { requested = Double.parseDouble(args[2]); }
+            catch (NumberFormatException e) { m().msg(player, "&cIndemnity must be a number: /f settlement LIFT_BLOCKADE [amount]"); return; }
+        }
+        double indemnity = com.argutus.factions.logic.SettlementMath.resolveIndemnity(requested,
+                plugin.getConfig().getDouble("war.lift-blockade-default-indemnity", 0));
+        for (Map.Entry<String, FactionManager.WarData> e : m().wars().entrySet()) {
+            if (!e.getKey().contains(f.id().toString())) continue;
+            FactionManager.WarData w = e.getValue();
+            String[] ids = e.getKey().split("\\|");
+            Faction loser = m().byId(UUID.fromString(ids[0].equals(f.id().toString()) ? ids[1] : ids[0]));
+            if (loser == null) continue;
+            double myScore = w.scoreFor(e.getKey(), f.id());
+            double theirScore = w.scoreFor(e.getKey(), loser.id());
+            if (myScore <= theirScore) continue; // winner only
+            if (!com.argutus.factions.logic.ReligiousWarMath.canApplyTerm(w.appliedTerms, "LIFT_BLOCKADE")) {
+                m().msg(player, "&cLIFT_BLOCKADE was already applied to the war with " + loser.name() + ".");
+                return;
+            }
+            if (indemnity > 0 && !loser.treasury().canAfford(indemnity)) {
+                m().msg(player, "&c" + loser.name() + "'s treasury cannot pay the " + FactionManager.money(indemnity)
+                        + " indemnity - the term is NOT applied. Lower the amount or settle without one.");
+                return;
+            }
+            String warId = com.argutus.factions.logic.SettlementMath.warId(e.getKey());
+            int lifted = m().blockadesHook().liftBlockadesForWar(warId, f.id(), indemnity);
+            if (indemnity > 0) {
+                loser.treasury().withdraw(indemnity);
+                f.treasury().deposit(indemnity);
+            }
+            w.addAppliedTerm("LIFT_BLOCKADE");
+            m().save();
+            String liftLine = lifted >= 0
+                    ? lifted + " blockade(s) lifted immediately through ArgutusBlockades."
+                    : "lift ordered through the settlement record (Blockades lift-by-war API not exposed in this build - the blockades stand down under Blockades' own war-end closure when peace lands; see the Factions-Blockades hook contract).";
+            String line = "&eSettlement term &fLIFT_BLOCKADE&e imposed by " + f.name() + " on " + loser.name()
+                    + ": " + liftLine
+                    + (indemnity > 0 ? " Indemnity: " + FactionManager.money(indemnity) + " paid by " + loser.name() + " to " + f.name() + "." : " No indemnity.");
+            com.argutus.factions.hook.FactionEvents.emit(plugin, "lift_blockade", f, player.getName(),
+                    "war=" + warId + " loser=" + loser.name() + " indemnity=" + indemnity + " lifted=" + lifted);
+            plugin.getLogger().info("GAZETTE|lift_blockade|" + f.name() + "|" + loser.name() + "|war=" + warId + "|indemnity=" + indemnity + "|lifted=" + lifted);
+            m().announce(f, line);
+            m().announce(loser, line);
+            return;
+        }
+        m().msg(player, "&cYou are not the winning side of any war - only the winner's leader imposes LIFT_BLOCKADE.");
     }
 
     private void vote(Player player, String[] args) {
@@ -2297,13 +2430,134 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         m().msg(player, "&7The mercenary board is unavailable - ArgutusNPCs (or its board) is not present on this server yet.");
     }
 
+
+    // ---------- Phase 10: traditions (text parity for the Traditions panel) ----------
+    private void tradition(Player player, String[] args) {
+        if (needFaction(player)) return;
+        Faction f = own(player);
+        String sub = args.length >= 2 ? args[1].toLowerCase() : "list";
+        var TM = com.argutus.factions.logic.TraditionMath.class;
+        switch (sub) {
+            case "list" -> {
+                int pop = m().traditionPopulation(f);
+                m().msg(player, "&6=== Traditions of " + f.name() + " &7- " + f.traditions().size() + "/" + m().traditionSlots(f)
+                        + " slots (" + com.argutus.factions.logic.TraditionMath.tierName(pop) + " tier: " + f.memberCount()
+                        + " players + " + (pop - f.memberCount()) + " citizens = " + pop + ") &6===");
+                for (var slot : f.traditions()) {
+                    var t = com.argutus.factions.logic.TraditionMath.Trad.byId(slot.traditionId());
+                    m().msg(player, "&eSlot " + slot.slot() + ": &f" + (t != null ? t.display : slot.traditionId())
+                            + " &7(via " + slot.via() + ") - " + (t != null ? com.argutus.factions.logic.TraditionMath.effectSummary(t) : ""));
+                }
+                if (!f.traditionAvailable().isEmpty()) {
+                    m().msg(player, "&6Available to take: &f" + String.join(", ", f.traditionAvailable().keySet()) + " &7- /f tradition take <id>");
+                }
+                m().msg(player, "&7Visibility: &f" + f.traditionsVisibility() + " &7| Decision rule: &f"
+                        + com.argutus.factions.logic.TraditionMath.decisionRule(f.governmentId())
+                        + " &7| Legacy slot: &f" + (f.legacySlotEarned() ? "earned" : "not yet earned"));
+            }
+            case "info" -> {
+                if (args.length < 3) { m().msg(player, "&cUsage: /f tradition info <id>"); return; }
+                var t = com.argutus.factions.logic.TraditionMath.Trad.byId(args[2]);
+                if (t == null) { m().msg(player, "&cUnknown tradition. Ids: " + traditionIds()); return; }
+                m().msg(player, "&6" + t.display + " &7- &o\"" + t.flavor + "\"");
+                m().msg(player, "&7Gate/deed: &f" + t.gateText);
+                m().msg(player, "&7Effect: &f" + com.argutus.factions.logic.TraditionMath.effectSummary(t));
+                m().msg(player, "&7Your progress: &f" + (t.deedKey == null ? "(gate tradition - no deed)"
+                        : Math.round(m().traditionProgressOf(f, t)) + " / " + t.deedThreshold + " (" + t.deedKey + ")")
+                        + " &7| Held: &f" + f.holdsTradition(t.id) + " &7| Available: &f" + f.traditionAvailable().containsKey(t.id));
+            }
+            case "progress" -> {
+                m().msg(player, "&6Deed progress of " + f.name() + " &7(faction-level - the whole faction earns these, never one pair of hands):");
+                for (var t : com.argutus.factions.logic.TraditionMath.Trad.values()) {
+                    if (t.deedKey == null) continue;
+                    double prog = m().traditionProgressOf(f, t);
+                    m().msg(player, "&e" + t.display + ": &f" + Math.round(prog) + " / " + t.deedThreshold
+                            + (com.argutus.factions.logic.TraditionMath.deedComplete(t, prog) ? " &a(DEED COMPLETE)" : ""));
+                }
+            }
+            case "take", "propose" -> {
+                if (args.length < 3) { m().msg(player, "&cUsage: /f tradition " + sub + " <id>"); return; }
+                String err = m().startTakeTradition(f, player.getUniqueId(), args[2].toLowerCase(), false);
+                m().msg(player, err == null ? "&aTradition decision started (or applied, per your government's rule)." : "&c" + err);
+            }
+            case "founding" -> {
+                if (rank(player, f) != Rank.LEADER) { m().msg(player, "&cThe founding pick is the founder's."); return; }
+                if (args.length < 3) { m().msg(player, "&cUsage: /f tradition founding <id>"); return; }
+                String err = m().startTakeTradition(f, player.getUniqueId(), args[2].toLowerCase(), true);
+                m().msg(player, err == null ? "&aFounding tradition set." : "&c" + err);
+            }
+            case "replace" -> {
+                if (args.length < 4) { m().msg(player, "&cUsage: /f tradition replace <slot> <id>"); return; }
+                int slot;
+                try { slot = Integer.parseInt(args[2]); } catch (NumberFormatException e) { m().msg(player, "&cSlot must be a number."); return; }
+                var cur = f.traditionAt(slot);
+                boolean repudiation = cur != null && com.argutus.factions.logic.TraditionMath.isRepudiation("FOUNDING".equals(cur.via()),
+                        Math.max(0, (System.currentTimeMillis() - cur.acquiredAt()) / 86_400_000L),
+                        plugin.getConfig().getLong("traditions.identity-crisis-held-days", 90));
+                if (repudiation) m().msg(player, "&5Warning: &ereplacing " + cur.traditionId() + " is a REPUDIATION - it files a crisis input and a Crown TRADITION_REPUDIATED legitimacy event (R37).");
+                String err = m().startReplaceTradition(f, player.getUniqueId(), slot, args[3].toLowerCase());
+                m().msg(player, err == null ? "&aReplacement decision started (or applied, per your government's rule)." : "&c" + err);
+            }
+            case "visibility" -> {
+                if (rank(player, f) != Rank.LEADER) { m().msg(player, "&cOnly the leader sets tradition visibility (R39)."); return; }
+                if (args.length < 3 || !(args[2].equalsIgnoreCase("public") || args[2].equalsIgnoreCase("hidden"))) {
+                    m().msg(player, "&cUsage: /f tradition visibility public|hidden"); return;
+                }
+                f.setTraditionsVisibility(args[2].toUpperCase());
+                m().save();
+                m().msg(player, "&aTradition visibility is now " + f.traditionsVisibility() + ".");
+            }
+            default -> m().msg(player, "&cUsage: /f tradition list|info <id>|progress|take <id>|founding <id>|replace <slot> <id>|visibility public|hidden|propose <id>");
+        }
+    }
+
+    private String traditionIds() {
+        StringBuilder sb = new StringBuilder();
+        for (var t : com.argutus.factions.logic.TraditionMath.Trad.values()) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(t.id);
+        }
+        return sb.toString();
+    }
+
+    // ---------- Phase 10: first-refusal veto (text parity) ----------
+    private void veto(Player player, String[] args) {
+        if (args.length >= 2 && args[1].equalsIgnoreCase("release")) {
+            // Release the veto over the chunk the holder stands in.
+            String key = FactionManager.chunkKey(player.getLocation().getWorld().getName(),
+                    player.getLocation().getBlockX() >> 4, player.getLocation().getBlockZ() >> 4);
+            Faction f = own(player);
+            boolean ok = m().releaseClaimVeto(key, f != null ? f.id() : null, player.getUniqueId());
+            m().msg(player, ok ? "&aFirst-refusal veto over " + key + " released. Anyone may claim it now."
+                    : "&cYou hold no active veto over the chunk you are standing in (" + key + ").");
+            return;
+        }
+        // List vetoes: mine (as holder) and any currently blocking me here.
+        Faction f = own(player);
+        m().msg(player, "&6=== First-refusal vetoes (R15) &6===");
+        int shown = 0;
+        for (var d : m().claimDiscoveries()) {
+            boolean mine = d.heldBy(f != null ? f.id() : null, player.getUniqueId());
+            if (!mine) continue;
+            shown++;
+            m().msg(player, "&e" + d.claimKey() + " &7charter " + d.charterId() + " - window "
+                    + (d.windowRunning(System.currentTimeMillis()) ? "&arunning until " + new java.util.Date(d.windowEndsAt()) : "&cclosed")
+                    + (d.released() ? " &7(released)" : "") + " &7- stand in the chunk and /f veto release to release it");
+        }
+        if (shown == 0) m().msg(player, "&7You hold no registered discoveries. (Crown registers them when a charter records a discovery.)");
+        String here = FactionManager.chunkKey(player.getLocation().getWorld().getName(),
+                player.getLocation().getBlockX() >> 4, player.getLocation().getBlockZ() >> 4);
+        var blocking = m().activeClaimVeto(here, f != null ? f.id() : null, player.getUniqueId());
+        if (blocking != null) m().msg(player, "&cThe chunk you stand in is under " + m().holderDisplay(blocking) + "'s first refusal - claims are refused until the window lapses.");
+    }
+
     private boolean admin(CommandSender sender, String[] args) {
         if (!sender.hasPermission("argutusfactions.admin")) {
             sender.sendMessage("No permission.");
             return true;
         }
         if (args.length < 2) {
-            sender.sendMessage("/f admin reload|setgov <faction> <gov>|disband <faction>|bypass|military status|payroll|crisis <faction>");
+            sender.sendMessage("/f admin reload|setgov <faction> <gov>|disband <faction>|bypass|military status|payroll|crisis <faction>|tradition status|grant|revoke|progress|legacy <faction> ...|veto list|veto register|veto charter <id> on|off");
             return true;
         }
         switch (args[1].toLowerCase()) {
@@ -2364,6 +2618,72 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                     m().militaryRuntime().evaluateCrises(); sender.sendMessage("Constitutional crisis evaluation run for all factions.");
                 } else sender.sendMessage("Usage: /f admin military status|payroll|crisis <faction>");
             }
+            case "tradition" -> {
+                if (args.length < 4) { sender.sendMessage("Usage: /f admin tradition status|grant|revoke|progress|legacy <faction> ..."); return true; }
+                Faction f = m().byName(args[3]);
+                if (f == null) { sender.sendMessage("Faction not found."); return true; }
+                switch (args[2].toLowerCase()) {
+                    case "status" -> {
+                        sender.sendMessage(f.name() + " traditions (" + f.traditions().size() + "/" + m().traditionSlots(f)
+                                + " slots, pop " + m().traditionPopulation(f) + " = " + f.memberCount() + " players + citizens, "
+                                + com.argutus.factions.logic.TraditionMath.tierName(m().traditionPopulation(f)) + ", visibility " + f.traditionsVisibility() + "):");
+                        for (var slot : f.traditions()) sender.sendMessage("  slot " + slot.slot() + ": " + slot.traditionId() + " via " + slot.via());
+                        for (var e : f.traditionAvailable().entrySet()) sender.sendMessage("  AVAILABLE: " + e.getKey());
+                        for (var e : f.traditionProgress().entrySet()) sender.sendMessage("  progress " + e.getKey() + " = " + e.getValue());
+                    }
+                    case "grant" -> {
+                        if (args.length < 5) { sender.sendMessage("Usage: /f admin tradition grant <faction> <tradition id>"); return true; }
+                        String err = m().applyTakeTradition(f, args[4].toLowerCase(), "DEED");
+                        sender.sendMessage(err == null ? "Granted " + args[4] + " to " + f.name() + "." : err);
+                    }
+                    case "revoke" -> {
+                        if (args.length < 5) { sender.sendMessage("Usage: /f admin tradition revoke <faction> <slot>"); return true; }
+                        String err = m().adminRevokeTradition(f, Integer.parseInt(args[4]));
+                        sender.sendMessage(err == null ? "Revoked slot " + args[4] + " of " + f.name() + "." : err);
+                    }
+                    case "progress" -> {
+                        if (args.length < 6) { sender.sendMessage("Usage: /f admin tradition progress <faction> <deed key> <delta> [npc]"); return true; }
+                        String err = m().recordTraditionProgress(f, args[4].toLowerCase(), Double.parseDouble(args[5]),
+                                args.length > 6 && args[6].equalsIgnoreCase("npc"));
+                        sender.sendMessage(err == null ? "Progress recorded for " + f.name() + " (" + args[4] + " = " + f.traditionProgress().getOrDefault(args[4].toLowerCase(), 0.0) + ")." : err);
+                    }
+                    case "legacy" -> {
+                        if (args.length < 5) { sender.sendMessage("Usage: /f admin tradition legacy <faction> <war_won|cathedral|prestige>"); return true; }
+                        m().recordLegacyFeat(f, args[4].toLowerCase());
+                        sender.sendMessage("Legacy feat " + args[4] + " recorded for " + f.name() + " (legacy slot earned: " + f.legacySlotEarned() + ").");
+                    }
+                    default -> sender.sendMessage("Usage: /f admin tradition status|grant|revoke|progress|legacy <faction> ...");
+                }
+            }
+            case "veto" -> {
+                if (args.length < 3) { sender.sendMessage("Usage: /f admin veto list|register|charter"); return true; }
+                switch (args[2].toLowerCase()) {
+                    case "list" -> {
+                        sender.sendMessage("Registered discoveries (first-refusal veto seam): " + m().claimDiscoveries().size());
+                        long now = System.currentTimeMillis();
+                        for (var d : m().claimDiscoveries()) sender.sendMessage("  " + d.claimKey() + " holder=" + m().holderDisplay(d)
+                                + " charter=" + d.charterId() + " active=" + d.charterActive() + " released=" + d.released()
+                                + " windowEnds=" + new java.util.Date(d.windowEndsAt()) + (d.windowRunning(now) ? " (WINDOW RUNNING)" : ""));
+                        sender.sendMessage("Registered war-declaration vetoes: " + m().warVetoes().size());
+                    }
+                    case "register" -> {
+                        // /f admin veto register <claimKey> <holderFaction|player:Name> <charterId> [windowDays]
+                        if (args.length < 6) { sender.sendMessage("Usage: /f admin veto register <world:cx:cz> <holder faction name> <charter id> [window days]"); return true; }
+                        Faction holder = m().byName(args[4]);
+                        if (holder == null) { sender.sendMessage("Holder faction not found."); return true; }
+                        long days = args.length > 6 ? Long.parseLong(args[6]) : 0;
+                        long ends = days > 0 ? System.currentTimeMillis() + days * 86_400_000L : 0;
+                        m().registerDiscovery(args[3], holder.id(), null, args[5], ends);
+                        sender.sendMessage("Discovery registered: " + args[3] + " under charter " + args[5] + " for " + holder.name() + ".");
+                    }
+                    case "charter" -> {
+                        if (args.length < 5) { sender.sendMessage("Usage: /f admin veto charter <charter id> on|off"); return true; }
+                        m().setCharterActive(args[3], args[4].equalsIgnoreCase("on"));
+                        sender.sendMessage("Charter " + args[3] + " active=" + args[4] + ".");
+                    }
+                    default -> sender.sendMessage("Usage: /f admin veto list|register|charter");
+                }
+            }
             default -> sender.sendMessage("Unknown admin command.");
         }
         return true;
@@ -2379,10 +2699,14 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                     "balance", "gov", "title", "chat", "ally", "truce", "neutral", "war", "peace", "vote",
                     "elect", "challenge", "crown", "doctrine", "coup", "revolt", "exile", "pardon", "spy",
                     "watch", "composition", "rite", "deputy", "board", "council", "secede", "civilwar",
-                    "overclaim", "joinwar", "settlement", "heir", "constitution", "policy", "military", "mercenary", "admin")) {
+                    "overclaim", "joinwar", "settlement", "heir", "constitution", "policy", "military", "mercenary", "tradition", "traditions", "veto", "admin")) {
                 if (s.startsWith(args[0].toLowerCase())) {
                     out.add(s);
                 }
+            }
+        } else if (args.length >= 3 && args[0].equalsIgnoreCase("war")) {
+            for (String tok : List.of("religious", "territorial", "letter", "NPC_COURIER", "PLAYER_CARRIER", "CONTRACT_COURIER", "DIPLOMATIC_POUCH")) {
+                if (tok.toLowerCase().startsWith(args[args.length - 1].toLowerCase())) out.add(tok);
             }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("gov")) {
             for (GovernmentModule g : m().govs().all()) {
@@ -2418,6 +2742,25 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             for (String s : List.of("WEAPONS_FREE", "SOLDIERS_ONLY", "CAPTURE_PREFERRED")) if (s.startsWith(args[3].toUpperCase())) out.add(s);
         } else if (args.length == 3 && args[0].equalsIgnoreCase("military") && args[1].equalsIgnoreCase("approach")) {
             for (String s : List.of("join", "loyal", "aside")) if (s.startsWith(args[2].toLowerCase())) out.add(s);
+        } else if (args.length == 2 && (args[0].equalsIgnoreCase("tradition") || args[0].equalsIgnoreCase("traditions"))) {
+            for (String sub : List.of("list", "info", "progress", "take", "founding", "replace", "visibility", "propose")) {
+                if (sub.startsWith(args[1].toLowerCase())) out.add(sub);
+            }
+        } else if (args.length == 3 && (args[0].equalsIgnoreCase("tradition") || args[0].equalsIgnoreCase("traditions"))
+                && List.of("info", "take", "founding", "propose").contains(args[1].toLowerCase())) {
+            for (var t : com.argutus.factions.logic.TraditionMath.Trad.values()) {
+                if (t.id.startsWith(args[2].toLowerCase())) out.add(t.id);
+            }
+        } else if (args.length == 4 && (args[0].equalsIgnoreCase("tradition") || args[0].equalsIgnoreCase("traditions"))
+                && args[1].equalsIgnoreCase("replace")) {
+            for (var t : com.argutus.factions.logic.TraditionMath.Trad.values()) {
+                if (t.id.startsWith(args[3].toLowerCase())) out.add(t.id);
+            }
+        } else if (args.length == 3 && (args[0].equalsIgnoreCase("tradition") || args[0].equalsIgnoreCase("traditions"))
+                && args[1].equalsIgnoreCase("visibility")) {
+            for (String v : List.of("public", "hidden")) if (v.startsWith(args[2].toLowerCase())) out.add(v);
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("veto")) {
+            if ("release".startsWith(args[1].toLowerCase())) out.add("release");
         } else if (args.length == 2 && args[0].equalsIgnoreCase("policy")) {
             if ("vampirewelcome".startsWith(args[1].toLowerCase())) {
                 out.add("vampirewelcome");

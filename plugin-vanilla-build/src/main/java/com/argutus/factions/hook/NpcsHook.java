@@ -5,6 +5,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 import java.lang.reflect.Method;
+import java.util.UUID;
 import java.util.logging.Logger;
 
 /**
@@ -31,6 +32,35 @@ public final class NpcsHook {
         } catch (RuntimeException e) { return false; }
     }
     public boolean mercenaryBoardAvailable() { return resolve() && openBoard != null; }
+
+    // ---- Phase 10: citizen counts for the Traditions tier population (R35) ----
+    private Object npcManager; private java.lang.reflect.Method citizensOfMethod; private java.lang.reflect.Method citizenCountMethod; private boolean citizenResolved;
+    private boolean resolveCitizens() {
+        if (citizenResolved) return citizensOfMethod != null || citizenCountMethod != null;
+        citizenResolved = true;
+        try {
+            Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusNPCs");
+            if (p == null) return false;
+            try { npcManager = p.getClass().getMethod("manager").invoke(p); } catch (ReflectiveOperationException ignored) {}
+            Object target = npcManager != null ? npcManager : p;
+            try { citizenCountMethod = target.getClass().getMethod("citizenCount", UUID.class); } catch (NoSuchMethodException ignored) {}
+            if (citizenCountMethod == null) {
+                try { citizensOfMethod = target.getClass().getMethod("citizensOf", UUID.class); } catch (NoSuchMethodException ignored) {}
+            }
+            if (citizensOfMethod != null && npcManager == null) npcManager = target;
+            return citizensOfMethod != null || citizenCountMethod != null;
+        } catch (RuntimeException e) { return false; }
+    }
+    /** Citizens of a faction via ArgutusNPCs (NpcManager.citizensOf / citizenCount); 0 when NPCs is absent. */
+    public int citizenCount(UUID factionId) {
+        if (factionId == null || !resolveCitizens()) return 0;
+        try {
+            Object target = npcManager != null ? npcManager : Bukkit.getPluginManager().getPlugin("ArgutusNPCs");
+            if (citizenCountMethod != null) return ((Number) citizenCountMethod.invoke(target, factionId)).intValue();
+            Object list = citizensOfMethod.invoke(target, factionId);
+            return list instanceof java.util.Collection<?> c ? c.size() : 0;
+        } catch (ReflectiveOperationException | RuntimeException e) { return 0; }
+    }
     public boolean openMercenaryBoard(Player player) {
         if (!mercenaryBoardAvailable()) return false;
         try { openBoard.invoke(npcsPlugin, player); return true; } catch (ReflectiveOperationException e) { return false; }

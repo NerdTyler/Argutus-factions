@@ -152,6 +152,28 @@ public final class FactionManager {
     public MilitaryRuntime militaryRuntime() { if (militaryRuntime == null) militaryRuntime = new MilitaryRuntime(this); return militaryRuntime; }
     private com.argutus.factions.hook.NpcsHook npcsHook;
     public com.argutus.factions.hook.NpcsHook npcsHook() { if (npcsHook == null) npcsHook = new com.argutus.factions.hook.NpcsHook(plugin.getLogger()); return npcsHook; }
+    private com.argutus.factions.hook.LettersHook lettersHook;
+    public com.argutus.factions.hook.LettersHook lettersHook() { if (lettersHook == null) lettersHook = new com.argutus.factions.hook.LettersHook(plugin.getLogger()); return lettersHook; }
+    /** Pending LETTER-form declarations awaiting a passed WAR vote: faction id -> "targetId|channel". */
+    private final Map<UUID, String> pendingLetterWars = new HashMap<>();
+    public void setPendingLetterWar(UUID factionId, UUID targetId, String channel) { pendingLetterWars.put(factionId, targetId + "|" + channel); }
+    public String consumePendingLetterWar(UUID factionId) { return pendingLetterWars.remove(factionId); }
+    public void clearPendingLetterWar(UUID factionId) { pendingLetterWars.remove(factionId); }
+    /** Dispatch a declaration BY LETTER through ArgutusLetters (Tier 2 DECLARATION). Returns the letter id or null. */
+    public String dispatchDeclarationLetter(org.bukkit.entity.Player sender, Faction from, Faction target, String channel) {
+        String body = "Declaration of war from " + from.name() + " upon " + target.name()
+                + ", dispatched by letter under the section L7 forms.";
+        return lettersHook().dispatchDeclaration(sender, target.id(), target.name(), channel, body);
+    }
+    private com.argutus.factions.hook.BlockadesHook blockadesHook;
+    public com.argutus.factions.hook.BlockadesHook blockadesHook() { if (blockadesHook == null) blockadesHook = new com.argutus.factions.hook.BlockadesHook(plugin.getLogger()); return blockadesHook; }
+    private com.argutus.factions.hook.CrownHook crownHook;
+    public com.argutus.factions.hook.CrownHook crownHook() { if (crownHook == null) crownHook = new com.argutus.factions.hook.CrownHook(plugin.getLogger()); return crownHook; }
+    // ---------- Phase 10: veto seam state (R15 claim veto + R1 war veto) ----------
+    private final java.util.List<com.argutus.factions.logic.ClaimVeto.Discovery> claimDiscoveries = new ArrayList<>();
+    private final java.util.List<com.argutus.factions.logic.WarDeclarationVeto> warVetoes = new ArrayList<>();
+    public java.util.List<com.argutus.factions.logic.ClaimVeto.Discovery> claimDiscoveries() { return claimDiscoveries; }
+    public java.util.List<com.argutus.factions.logic.WarDeclarationVeto> warVetoes() { return warVetoes; }
     // ---- Phase 9 public military API (see hook.MilitaryHook; Director paths intentionally absent) ----
     public com.argutus.factions.model.Soldier soldier(UUID factionId, UUID player) { Faction f = byId(factionId); return f == null ? null : militaryRuntime().soldier(f, player); }
     public com.argutus.factions.model.Soldier soldier(Faction f, UUID player) { return militaryRuntime().soldier(f, player); }
@@ -782,6 +804,7 @@ public final class FactionManager {
         var constitution = generateConstitution(f, com.argutus.factions.model.Constitution.AdoptedVia.FOUNDING);
         save();
         FactionEvents.founded(plugin, f, founder.getName());
+        msg(founder, "&6Founding tradition: &epick the tradition your faction IS in the /f hub (Traditions panel) or with &f/f tradition founding <id>&e - the gate is the whole requirement (R36). Deed-locked traditions cannot be founding picks.");
         msg(founder, "&eYour constitution: &f" + constitution.docKind()
                 + " &7- read it with /f constitution");
         return f;
@@ -887,6 +910,15 @@ public final class FactionManager {
     /** Claim the chunk for the faction; returns an error message or null on success. Cost handled inside. */
     public String claimChunk(Player player, Faction f, Chunk chunk) {
         String key = chunkKey(chunk);
+        // R15 VETO SEAM: a discovered structure under an active charter, inside its
+        // first-refusal window, REFUSES a third party's claim outright (no charge).
+        com.argutus.factions.logic.ClaimVeto.Discovery veto = activeClaimVeto(key, f.id(), player.getUniqueId());
+        if (veto != null) {
+            return "Claim REFUSED by first refusal: this chunk holds a structure discovered under "
+                    + holderDisplay(veto) + "'s charter (charter " + veto.charterId()
+                    + "), and the first-refusal window is still running. The ground stays unclaimed "
+                    + "until the holder claims it or the window lapses.";
+        }
         if (claimOwner.containsKey(key)) {
             return "That chunk is already claimed.";
         }
@@ -1108,6 +1140,15 @@ public final class FactionManager {
      * resetting it — scores, faith and applied terms survive.
      */
     public void declareWar(Faction a, Faction b, String actorName, java.util.Set<String> types, String faithId, boolean callOpen) {
+        // VETO SEAM (Crown section C11 remainder R1): registered war-declaration vetoes
+        // (e.g. Crown's personal-union war-assent rule) can refuse ANY declaration path.
+        String vetoReason = warDeclarationVetoReason(a.id(), b.id());
+        if (vetoReason != null) {
+            announce(a, "&cWar declaration REFUSED: " + vetoReason);
+            announce(b, "&e" + a.name() + "'s war declaration on you was refused: " + vetoReason);
+            plugin.getLogger().info("GAZETTE|war_vetoed|" + a.name() + " vs " + b.name() + "|" + vetoReason);
+            return;
+        }
         String key = pairKey(a.id(), b.id());
         relations.put(key, Relation.ENEMY);
         relationExpiries.remove(key);
@@ -1206,6 +1247,14 @@ public final class FactionManager {
             return;
         }
         boolean passed = v.passed();
+        // R40: an Anarchist tradition decision needs CONSENSUS (zero objections +
+        // half the assembly participating). A failed consensus changes NOTHING.
+        if (passed && v.type() == Vote.Type.TRADITION && "anarchist".equals(f.governmentId())
+                && !com.argutus.factions.logic.TraditionMath.consensusReached(v.yesCount(), v.noCount(), f.memberCount())) {
+            passed = false;
+            f.setLastConsensusFailedAt(System.currentTimeMillis());
+            announce(f, "&cNo consensus in the general assembly - the tradition is NOT taken. Nothing changes.");
+        }
         announce(f, "&eVote " + (passed ? "&aPASSED" : "&cFAILED") + "&e: &f" + v.description()
                 + " &7(" + v.yesCount() + " yes / " + v.noCount() + " no)");
         if (passed) {
@@ -1239,6 +1288,23 @@ public final class FactionManager {
             }
             case WAR -> {
                 Faction target = byId(UUID.fromString(v.payload()));
+                String letterPending = consumePendingLetterWar(f.id());
+                if (target != null && letterPending != null) {
+                    // LETTER form approved by vote: the act is handed to ArgutusLetters;
+                    // no instant declaration happens (Letters' delivery opens the war).
+                    String channel = letterPending.contains("|") ? letterPending.split("\\|")[1] : "CONTRACT_COURIER";
+                    org.bukkit.entity.Player proposer = Bukkit.getPlayer(v.proposer());
+                    String letterId = proposer != null ? dispatchDeclarationLetter(proposer, f, target, channel) : null;
+                    if (letterId != null) {
+                        announce(f, "&6Declaration BY LETTER dispatched to " + target.name() + " (letter " + letterId + ", channel " + channel + ")."
+                                + (com.argutus.factions.logic.DiplomacyForm.guaranteedChannel(channel)
+                                   ? " &c" + com.argutus.factions.logic.DiplomacyForm.r61Warning(channel) : " &7The section L7 package rides on its safe arrival."));
+                        plugin.getLogger().info("GAZETTE|declaration_letter|" + f.name() + "|" + target.name() + "|" + letterId + "|" + channel);
+                    } else {
+                        announce(f, "&cThe WAR vote passed but the declaration letter could not be dispatched: "
+                                + lettersHook().lastError() + " No war was declared.");
+                    }
+                } else {
                 String pending = consumePendingReligiousWar(f.id());
                 if (target != null && pending != null) {
                     // Religious war approved by vote: charge now, then declare with the threaded faith.
@@ -1255,6 +1321,7 @@ public final class FactionManager {
                     }
                 } else if (target != null) {
                     declareWar(f, target);
+                }
                 }
             }
             case GOVCHANGE -> changeGovernment(f, v.payload(), true);
@@ -1321,6 +1388,17 @@ public final class FactionManager {
                 // Payload = the coup plotter who forced the vote. Passed = the leader is deposed.
                 if (plugin.politics() != null) {
                     plugin.politics().onConfidencePassed(f, UUID.fromString(v.payload()));
+                }
+            }
+            case TRADITION -> {
+                // Payload: "take:<tradId>" or "replace:<slot>:<tradId>".
+                String[] tp = v.payload().split(":");
+                if (tp.length >= 2 && tp[0].equals("take")) {
+                    String err = applyTakeTradition(f, tp[1], "DEED");
+                    announce(f, err == null ? "&aYour faction has become " + tp[1] + "." : "&cTradition vote passed but the take failed: " + err);
+                } else if (tp.length >= 3 && tp[0].equals("replace")) {
+                    String err = applyReplaceTradition(f, Integer.parseInt(tp[1]), tp[2], nameOf(v.proposer()));
+                    announce(f, err == null ? "&aTradition replaced: slot " + tp[1] + " is now " + tp[2] + "." : "&cTradition vote passed but the replacement failed: " + err);
                 }
             }
             case KICK -> {
@@ -1516,8 +1594,7 @@ public final class FactionManager {
                 }
             }
         }
-        // 2) Per-faction upkeep, offline-tax crossing detection, war lapse, term notices.
-        long lapseMillis = plugin.getConfig().getLong("war.lapse-days", 7) * 24L * 60 * 60 * 1000;
+        // 2) Per-faction upkeep, offline-tax crossing detection, term notices.
         for (Faction f : new ArrayList<>(factions.values())) {
             boolean established = TaxMath.offlineTaxApplies(f.memberCount(), f.claimCount(),
                     plugin.getConfig().getInt("tax.offline-min-members", 5),
@@ -1608,10 +1685,15 @@ public final class FactionManager {
         }
         // 2b) Phase 9 military daily cycle: service days, payroll + arrears, auto-promotion, levy, prestige.
         militaryRuntime().dailyCycle();
-        // 3) War lapse.
+        // 2c) Phase 10 traditions daily tick: availability lapse (90d), legacy feats, veto pruning.
+        traditionDailyTick(now);
+        // 3) War lapse - R67 ABOLISHED by default: war.lapse-days <= 0 (the shipped
+        // default, 0) means wars NEVER self-extinguish; they end by treaty, victory
+        // or exhaustion-forced peace. A server may reintroduce a lapse via config.
+        long lapseDays = plugin.getConfig().getLong("war.lapse-days", 0);
         for (String key : new ArrayList<>(wars.keySet())) {
             WarData war = wars.get(key);
-            if (war != null && now - war.lastAction >= lapseMillis) {
+            if (war != null && com.argutus.factions.logic.WarLapseMath.shouldLapse(lapseDays, war.lastAction, now)) {
                 wars.remove(key);
                 relations.remove(key);
                 String[] ids = key.split("\\|");
@@ -1620,8 +1702,8 @@ public final class FactionManager {
                 if (a != null && b != null) {
                     a.setPeaceSince(now);
                     b.setPeaceSince(now);
-                    announce(a, "&eWar with " + b.name() + " lapsed (7 days, no action). Peace.");
-                    announce(b, "&eWar with " + a.name() + " lapsed (7 days, no action). Peace.");
+                    announce(a, "&eWar with " + b.name() + " lapsed (" + lapseDays + " days, no action - config war.lapse-days). Peace.");
+                    announce(b, "&eWar with " + a.name() + " lapsed (" + lapseDays + " days, no action - config war.lapse-days). Peace.");
                 }
             }
         }
@@ -1886,5 +1968,348 @@ public final class FactionManager {
         boolean recruit = data != null && data.rank == Rank.RECRUIT;
         return TaxMath.projectedLevy(avg, memberFloor(f, player, floor),
                 memberRate(f, player, effectiveRate(f)), recruit, recruitFactor);
+    }
+
+    // ======================================================================
+    // Phase 10: TRADITIONS runtime + VETO SEAM (R15 / R1) + deed API
+    // ======================================================================
+
+    /** Tier population for tradition slots: player members + citizens TOGETHER (R35 superseded). */
+    public int traditionPopulation(Faction f) {
+        return com.argutus.factions.logic.TraditionMath.combinedPopulation(f.memberCount(), npcsHook().citizenCount(f.id()));
+    }
+
+    public int traditionSlots(Faction f) {
+        var cfg = plugin.getConfig();
+        return com.argutus.factions.logic.TraditionMath.slotCount(traditionPopulation(f),
+                cfg.getBoolean("traditions.legacy-slot-enabled", true), f.legacySlotEarned());
+    }
+
+    public com.argutus.factions.logic.TraditionMath.GateContext traditionGateContext(Faction f) {
+        double treantBase = 0, vampireEff = 0;
+        if (racesHook.available() && f.memberCount() > 0) {
+            int treant = 0, vamp = 0;
+            for (UUID member : f.members().keySet()) {
+                String base = racesHook.baseRaceIdOf(member);
+                if ("treant".equalsIgnoreCase(base)) treant++;
+                String eff = racesHook.effectiveRaceIdOf(member);
+                if ("vampire".equalsIgnoreCase(eff)) vamp++;
+            }
+            treantBase = (double) treant / f.memberCount();
+            vampireEff = (double) vamp / f.memberCount();
+        }
+        boolean undeath = false;
+        if (faithHook.available()) {
+            String sf = faithHook.stateFaithOf(f.id());
+            if (sf != null && (sf.toLowerCase().contains("undeath") || sf.toLowerCase().contains("undead"))) undeath = true;
+        }
+        return new com.argutus.factions.logic.TraditionMath.GateContext(
+                f.governmentId(), treantBase, vampireEff, undeath, false);
+    }
+
+    public double traditionProgressOf(Faction f, com.argutus.factions.logic.TraditionMath.Trad t) {
+        return t == null || t.deedKey == null ? 0 : f.traditionProgress().getOrDefault(t.deedKey, 0.0);
+    }
+
+    /**
+     * Deed progress API (the zero-build guarantee: progress binds the FACTION,
+     * fed from faction-level ledgers - ports, caravans, jobs, missions - by
+     * whichever system owns the ledger; NPC factions accrue at 0.7x, R41).
+     * Returns an error or null. Completing a deed makes the tradition AVAILABLE.
+     */
+    public String recordTraditionProgress(Faction f, String deedKey, double delta, boolean npcFaction) {
+        if (f == null || deedKey == null) return "Unknown faction or deed.";
+        double applied = com.argutus.factions.logic.TraditionMath.deedProgressDelta(delta, npcFaction,
+                plugin.getConfig().getDouble("traditions.npc-deed-pace", 0.7));
+        if (applied <= 0) return null;
+        f.traditionProgress().merge(deedKey, applied, Double::sum);
+        for (var t : com.argutus.factions.logic.TraditionMath.Trad. values()) {
+            if (deedKey.equals(t.deedKey) && !f.holdsTradition(t.id) && !f.traditionAvailable().containsKey(t.id)
+                    && com.argutus.factions.logic.TraditionMath.deedComplete(t, f.traditionProgress().getOrDefault(deedKey, 0.0))
+                    && com.argutus.factions.logic.TraditionMath.governmentAllowed(t, f.governmentId())) {
+                f.traditionAvailable().put(t.id, System.currentTimeMillis());
+                announce(f, "&6Your faction has become &f" + t.display + "&6. Take it, or let it pass - /f tradition");
+                plugin.getLogger().info("GAZETTE|tradition_available|" + f.name() + "|" + t.id);
+            }
+        }
+        save();
+        return null;
+    }
+
+    /** Legacy-slot feat API (war won / cathedral raised / top prestige band). */
+    public void recordLegacyFeat(Faction f, String feat) {
+        if (f == null || feat == null) return;
+        switch (feat.toLowerCase()) {
+            case "war_won" -> f.setLegacyWarWon(true);
+            case "cathedral" -> f.setLegacyCathedralRaised(true);
+            case "prestige" -> f.setLegacyTopPrestige(true);
+            default -> { return; }
+        }
+        boolean earned = com.argutus.factions.logic.TraditionMath.legacyFeatEarned(
+                f.legacyWarWon(), f.legacyCathedralRaised(), f.legacyTopPrestige());
+        if (earned && !f.legacySlotEarned()) {
+            f.setLegacySlotEarned(true);
+            announce(f, "&6LEGACY: your faction has earned a 4th (legacy) tradition slot by feat.");
+            plugin.getLogger().info("GAZETTE|tradition_legacy_slot|" + f.name() + "|" + feat);
+        }
+        save();
+    }
+
+    /**
+     * Start (or immediately apply) a tradition TAKE under the government's
+     * decision rule. Returns an error message or null. Founding takes
+     * (slot 0, via FOUNDING) are the founder's pick - no vote, per R36 the
+     * gate is the whole requirement.
+     */
+    public String startTakeTradition(Faction f, UUID actor, String traditionId, boolean founding) {
+        var t = com.argutus.factions.logic.TraditionMath.Trad.byId(traditionId);
+        if (t == null) return "Unknown tradition: " + traditionId;
+        if (f.holdsTradition(t.id)) return "Your faction already holds " + t.display + ".";
+        if (f.traditions().size() >= traditionSlots(f)) return "No free tradition slot (" + f.traditions().size() + "/" + traditionSlots(f) + "). Replace one instead.";
+        if (founding) {
+            if (!f.traditions().isEmpty()) return "The founding pick is only for a brand-new faction's first tradition.";
+            if (!com.argutus.factions.logic.TraditionMath.foundingEligible(t, traditionGateContext(f)))
+                return t.display + " is not founding-eligible for your faction (gate unmet, or deed-locked).";
+            return applyTakeTradition(f, t.id, "FOUNDING");
+        }
+        if (!f.traditionAvailable().containsKey(t.id)
+                && !com.argutus.factions.logic.TraditionMath.takeable(t, traditionGateContext(f), traditionProgressOf(f, t)))
+            return t.display + " is not available: its gate is unmet and its deed is incomplete (" + t.gateText + ").";
+        var rule = com.argutus.factions.logic.TraditionMath.decisionRule(f.governmentId());
+        if (com.argutus.factions.logic.TraditionMath.isDecreeRule(rule)) {
+            if (!actor.equals(f.leader()) && !"anarchist".equals(f.governmentId()))
+                return "Your government's tradition rule (" + rule + ") puts this decision with the leader.";
+            return applyTakeTradition(f, t.id, "DEED");
+        }
+        if (activeVoteFor(f) != null) return "A vote is already running.";
+        long window = plugin.getConfig().getLong("traditions.vote-hours", 24) * 60L * 60 * 1000;
+        Vote v = startVote(f, Vote.Type.TRADITION, actor, "take:" + t.id,
+                "Take the tradition " + t.display + " (" + rule + ")", window);
+        if (rule == com.argutus.factions.logic.TraditionMath.DecisionRule.CONSENSUS) v.setRequiredYesFraction(1.0);
+        else if (rule == com.argutus.factions.logic.TraditionMath.DecisionRule.SUPERMAJORITY
+                || rule == com.argutus.factions.logic.TraditionMath.DecisionRule.ASSEMBLY_SUPERMAJORITY) v.setRequiredYesFraction(2.0 / 3.0);
+        return null;
+    }
+
+    /** Apply a take (decree path / passed vote / founding / admin). Error or null. */
+    public String applyTakeTradition(Faction f, String traditionId, String via) {
+        var t = com.argutus.factions.logic.TraditionMath.Trad.byId(traditionId);
+        if (t == null) return "Unknown tradition: " + traditionId;
+        if (f.holdsTradition(t.id)) return "Already held.";
+        if (f.traditions().size() >= traditionSlots(f)) return "No free tradition slot.";
+        int slot = 0;
+        while (f.traditionAt(slot) != null) slot++;
+        f.traditions().add(new Faction.TraditionSlot(t.id, slot, via == null ? "DEED" : via, System.currentTimeMillis()));
+        f.traditionAvailable().remove(t.id);
+        FactionEvents.emit(plugin, "tradition_taken", f, null, t.display + " taken into slot " + slot + " via " + via);
+        plugin.getLogger().info("GAZETTE|tradition_taken|" + f.name() + "|" + t.id + "|" + via);
+        announce(f, "&6Tradition taken: &f" + t.display + " &7- " + com.argutus.factions.logic.TraditionMath.effectSummary(t));
+        save();
+        return null;
+    }
+
+    /** Start (or immediately apply) a REPLACEMENT under the decision rule. Error or null. */
+    public String startReplaceTradition(Faction f, UUID actor, int slot, String traditionId) {
+        var t = com.argutus.factions.logic.TraditionMath.Trad.byId(traditionId);
+        if (t == null) return "Unknown tradition: " + traditionId;
+        Faction.TraditionSlot cur = f.traditionAt(slot);
+        if (cur == null) return "Slot " + slot + " holds no tradition.";
+        if (f.holdsTradition(t.id)) return "Your faction already holds " + t.display + ".";
+        long now = System.currentTimeMillis();
+        Long ready = f.traditionCooldowns().get(slot);
+        if (ready != null && now < ready) return "Slot " + slot + " is on replacement cooldown for " + ((ready - now) / 86_400_000L + 1) + " more day(s).";
+        double cost = plugin.getConfig().getDouble("traditions.replace-cost", 500);
+        if (!f.treasury().canAfford(cost)) return "Replacement costs " + money(cost) + " from the treasury.";
+        if (!f.traditionAvailable().containsKey(t.id)
+                && !com.argutus.factions.logic.TraditionMath.takeable(t, traditionGateContext(f), traditionProgressOf(f, t)))
+            return t.display + " is not available to take (gate unmet, deed incomplete).";
+        var rule = com.argutus.factions.logic.TraditionMath.decisionRule(f.governmentId());
+        if (com.argutus.factions.logic.TraditionMath.isDecreeRule(rule)) {
+            if (!actor.equals(f.leader())) return "Your government's tradition rule (" + rule + ") puts replacement with the leader.";
+            return applyReplaceTradition(f, slot, t.id, nameOf(actor));
+        }
+        if (activeVoteFor(f) != null) return "A vote is already running.";
+        long window = plugin.getConfig().getLong("traditions.vote-hours", 24) * 60L * 60 * 1000;
+        Vote v = startVote(f, Vote.Type.TRADITION, actor, "replace:" + slot + ":" + t.id,
+                "Replace tradition " + cur.traditionId() + " with " + t.display + " (costs " + money(cost) + ")", window);
+        if (rule == com.argutus.factions.logic.TraditionMath.DecisionRule.CONSENSUS) v.setRequiredYesFraction(1.0);
+        else if (rule == com.argutus.factions.logic.TraditionMath.DecisionRule.SUPERMAJORITY
+                || rule == com.argutus.factions.logic.TraditionMath.DecisionRule.ASSEMBLY_SUPERMAJORITY) v.setRequiredYesFraction(2.0 / 3.0);
+        return null;
+    }
+
+    /**
+     * Apply a replacement: charges the treasury, sets the per-slot cooldown,
+     * and - for a FOUNDING or long-held tradition (a REPUDIATION, R37) - files
+     * the crisis input AND the Crown TRADITION_REPUDIATED ledger event through
+     * Crown's own path. An ordinary young-tradition swap stays Factions-internal.
+     */
+    public String applyReplaceTradition(Faction f, int slot, String traditionId, String actorName) {
+        var t = com.argutus.factions.logic.TraditionMath.Trad.byId(traditionId);
+        if (t == null) return "Unknown tradition: " + traditionId;
+        Faction.TraditionSlot cur = f.traditionAt(slot);
+        if (cur == null) return "Slot " + slot + " holds no tradition.";
+        double cost = plugin.getConfig().getDouble("traditions.replace-cost", 500);
+        if (!f.treasury().withdraw(cost)) return "The treasury cannot pay the " + money(cost) + " replacement cost.";
+        long now = System.currentTimeMillis();
+        long heldDays = Math.max(0, (now - cur.acquiredAt()) / 86_400_000L);
+        boolean repudiation = com.argutus.factions.logic.TraditionMath.isRepudiation(
+                "FOUNDING".equals(cur.via()), heldDays, plugin.getConfig().getLong("traditions.identity-crisis-held-days", 90));
+        f.traditions().remove(cur);
+        f.traditions().add(new Faction.TraditionSlot(t.id, slot, "DEED", now));
+        f.traditionAvailable().remove(t.id);
+        f.traditionCooldowns().put(slot, now + plugin.getConfig().getLong("traditions.replace-cooldown-days", 30) * 86_400_000L);
+        FactionEvents.emit(plugin, "tradition_replaced", f, actorName,
+                cur.traditionId() + " replaced by " + t.id + " in slot " + slot + (repudiation ? " (REPUDIATION)" : ""));
+        plugin.getLogger().info("GAZETTE|tradition_replaced|" + f.name() + "|" + cur.traditionId() + "|" + t.id + (repudiation ? "|REPUDIATION" : ""));
+        if (repudiation) {
+            // Crisis input (in addition): the hourly CrisisMath evaluation reads this stamp.
+            f.setIdentityCrisisUntil(now + plugin.getConfig().getLong("traditions.identity-crisis-days", 14) * 86_400_000L);
+            // R37: Crown legitimacy ledger event, through Crown's own path. Factions files the fact; Crown prices it.
+            boolean filed = crownHook().fileTraditionRepudiated(f.id(), cur.traditionId());
+            FactionEvents.emit(plugin, "tradition_repudiated", f, actorName,
+                    "TRADITION_REPUDIATED " + cur.traditionId() + (filed ? " (filed to Crown's legitimacy ledger)" : " (Crown ledger path unavailable - event recorded here)"));
+            plugin.getLogger().info("GAZETTE|tradition_repudiated|" + f.name() + "|" + cur.traditionId() + "|crownFiled=" + filed);
+            announce(f, "&5REPUDIATION: &eabandoning " + cur.traditionId() + " shakes the state - an identity crisis may follow, and Crown's legitimacy ledger has been told.");
+        }
+        save();
+        return null;
+    }
+
+    /** Admin revoke: removes a held tradition without cost/cooldown (RCON surface). */
+    public String adminRevokeTradition(Faction f, int slot) {
+        Faction.TraditionSlot cur = f.traditionAt(slot);
+        if (cur == null) return "Slot " + slot + " holds no tradition.";
+        f.traditions().remove(cur);
+        FactionEvents.emit(plugin, "tradition_revoked", f, null, cur.traditionId() + " revoked by admin");
+        save();
+        return null;
+    }
+
+    /** Daily traditions tick (04:00 cycle): availability lapse + expired-veto pruning. */
+    public void traditionDailyTick(long now) {
+        long lapseMillis = plugin.getConfig().getLong("traditions.availability-lapse-days", 90) * 86_400_000L;
+        for (Faction f : factions.values()) {
+            var it = f.traditionAvailable().entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                if (now - e.getValue() >= lapseMillis) {
+                    it.remove();
+                    announce(f, "&7" + e.getKey() + " is no longer who you are - the untaken tradition lapses back to progress.");
+                }
+            }
+            // Legacy prestige feat: the TOP PrestigeMath rating band ("Legendary").
+            double prestige = com.argutus.factions.logic.PrestigeMath.prestigeScore(
+                    f.military().warsWon(), f.military().warsLost(), f.military().monuments(), 0, 0, 0);
+            if ("Legendary".equals(com.argutus.factions.logic.PrestigeMath.rating(prestige))) {
+                recordLegacyFeat(f, "prestige");
+            }
+        }
+        claimDiscoveries.removeIf(d -> !d.charterActive() || now > d.windowEndsAt() + 86_400_000L);
+    }
+
+    /** Tradition contributions to a capped pool, sub-capped (traditions.pool-subcap, default +10). */
+    public double traditionPoolPoints(Faction f, String pool) {
+        double pts = 0;
+        for (Faction.TraditionSlot slot : f.traditions()) {
+            var t = com.argutus.factions.logic.TraditionMath.Trad.byId(slot.traditionId());
+            if (t == null) continue;
+            if ("xp".equals(pool) && t == com.argutus.factions.logic.TraditionMath.Trad.ARCHIVISTS) pts += 5;
+            if ("treasury".equals(pool) && t == com.argutus.factions.logic.TraditionMath.Trad.SEAFARING) pts += 10;
+            if ("treasury".equals(pool) && t == com.argutus.factions.logic.TraditionMath.Trad.ROAD_WARDENS) pts += 15;
+            if ("espionage-attack".equals(pool) && t == com.argutus.factions.logic.TraditionMath.Trad.SHADOW_BROKERS) pts += 5;
+        }
+        return com.argutus.factions.logic.TraditionMath.clampPoolContribution(pts,
+                plugin.getConfig().getDouble("traditions.pool-subcap", 10));
+    }
+
+    /** R39: may this viewer see the faction's held traditions? Members always; outsiders per visibility/espionage. */
+    public boolean traditionsVisibleTo(Faction f, UUID viewer) {
+        if (viewer != null && f.members().containsKey(viewer)) return true;
+        if (!f.traditionsHidden()) return true;
+        if (viewer == null) return false;
+        Faction viewerFaction = factionOf(viewer);
+        if (viewerFaction == null) return false;
+        return espionageAccessLevel(viewerFaction.id(), f.id()) != com.argutus.factions.logic.EspionageAccess.NONE;
+    }
+
+    // ---------- VETO SEAM: the published contract (Crown cites this; Factions owns it) ----------
+
+    /**
+     * Register a discovered structure for first-refusal protection. Crown
+     * calls this when a charter records a MAJOR discovery. The veto window
+     * runs refusalWindowDays from now (Crown config charters.refusal-window-days
+     * mirrored here as veto.refusal-window-days if Crown passes 0).
+     */
+    public void registerDiscovery(String claimKey, UUID holderFactionId, UUID holderPlayerId,
+                                  String charterId, long windowEndsAt) {
+        claimDiscoveries.removeIf(d -> d.claimKey().equals(claimKey) && java.util.Objects.equals(d.charterId(), charterId));
+        long ends = windowEndsAt > 0 ? windowEndsAt : System.currentTimeMillis()
+                + plugin.getConfig().getLong("veto.refusal-window-days", 3) * 86_400_000L;
+        claimDiscoveries.add(new com.argutus.factions.logic.ClaimVeto.Discovery(
+                claimKey, holderFactionId, holderPlayerId, charterId, ends, true, false));
+        save();
+    }
+
+    /** Mark a charter inactive (expired/voided/transferred): its discoveries stop vetoing. */
+    public void setCharterActive(String charterId, boolean active) {
+        for (int i = 0; i < claimDiscoveries.size(); i++) {
+            var d = claimDiscoveries.get(i);
+            if (java.util.Objects.equals(d.charterId(), charterId)) {
+                claimDiscoveries.set(i, new com.argutus.factions.logic.ClaimVeto.Discovery(
+                        d.claimKey(), d.holderFactionId(), d.holderPlayerId(), d.charterId(), d.windowEndsAt(), active, d.released()));
+            }
+        }
+        save();
+    }
+
+    /** The holder releases the veto over one discovered structure early. */
+    public boolean releaseClaimVeto(String claimKey, UUID holderFactionId, UUID holderPlayerId) {
+        for (int i = 0; i < claimDiscoveries.size(); i++) {
+            var d = claimDiscoveries.get(i);
+            if (d.claimKey().equals(claimKey) && d.heldBy(holderFactionId, holderPlayerId)) {
+                claimDiscoveries.set(i, new com.argutus.factions.logic.ClaimVeto.Discovery(
+                        d.claimKey(), d.holderFactionId(), d.holderPlayerId(), d.charterId(), d.windowEndsAt(), d.charterActive(), true));
+                save();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The discovery currently vetoing this claim for this claimer, or null (the pre-claim hook's read). */
+    public com.argutus.factions.logic.ClaimVeto.Discovery activeClaimVeto(String claimKey, UUID claimerFactionId, UUID claimerPlayerId) {
+        return com.argutus.factions.logic.ClaimVeto.activeVeto(claimKey, claimerFactionId, claimerPlayerId,
+                claimDiscoveries, System.currentTimeMillis());
+    }
+
+    /** Register a war-declaration veto (Crown section C11 R1: personal-union war assent). */
+    public void registerWarDeclarationVeto(com.argutus.factions.logic.WarDeclarationVeto veto) {
+        if (veto != null) warVetoes.add(veto);
+    }
+
+    public boolean unregisterWarDeclarationVeto(com.argutus.factions.logic.WarDeclarationVeto veto) {
+        return warVetoes.remove(veto);
+    }
+
+    /** First registered veto reason for a declaration, or null when every veto allows it. */
+    public String warDeclarationVetoReason(UUID declarerFactionId, UUID targetFactionId) {
+        for (var veto : warVetoes) {
+            try {
+                String reason = veto.vetoReason(declarerFactionId, targetFactionId);
+                if (reason != null && !reason.isBlank()) return reason;
+            } catch (RuntimeException e) {
+                plugin.getLogger().warning("War-declaration veto threw and was ignored: " + e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    public String holderDisplay(com.argutus.factions.logic.ClaimVeto.Discovery d) {
+        if (d.holderFactionId() != null) {
+            Faction holder = byId(d.holderFactionId());
+            return holder != null ? holder.name() : d.holderFactionId().toString();
+        }
+        return d.holderPlayerId() != null ? nameOf(d.holderPlayerId()) : "a charter holder";
     }
 }

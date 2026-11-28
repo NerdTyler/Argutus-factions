@@ -86,6 +86,23 @@ public final class RacesHook {
      * a Vampire subrace carrier reads as "vampire"); falls back to getRace
      * when the effective-race method did not resolve, errors, or returns null.
      */
+    /**
+     * BASE race id only (RaceManager#getRace, never the effective race).
+     * Phase 10 R38: Rooted Groves' gate reads the base-race field on
+     * purpose - a Cursed Treant is Vampire to the effective-race reading
+     * and must NOT count there. Null when unknown/absent.
+     */
+    public String baseRaceIdOf(UUID player) {
+        if (!resolve()) return null;
+        try {
+            Object race = getRaceMethod.invoke(raceManager, player);
+            return race == null ? null : ((Enum<?>) race).name().toLowerCase(Locale.ROOT);
+        } catch (ReflectiveOperationException e) { return null; }
+    }
+
+    /** Effective race id (see raceIdOf - it prefers the effective-race read). */
+    public String effectiveRaceIdOf(UUID player) { return raceIdOf(player); }
+
     public String raceIdOf(UUID player) {
         if (!resolve()) {
             return null;

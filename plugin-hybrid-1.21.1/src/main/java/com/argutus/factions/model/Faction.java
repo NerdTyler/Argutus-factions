@@ -103,6 +103,25 @@ public final class Faction {
     private com.argutus.factions.model.Constitution constitution;
     private final MilitaryState military = new MilitaryState();
 
+    // ---------- Phase 10: traditions ----------
+    /** One held tradition: tradition id, slot index, via (FOUNDING|DEED), acquired-at millis. */
+    public record TraditionSlot(String traditionId, int slot, String via, long acquiredAt) {}
+    private final java.util.List<TraditionSlot> traditions = new ArrayList<>();
+    /** Deed progress counters: deed key -> accumulated progress (double for the 0.7x NPC pace, R41). */
+    private final Map<String, Double> traditionProgress = new LinkedHashMap<>();
+    /** Deed-complete traditions awaiting a decision: tradition id -> available-since millis. */
+    private final Map<String, Long> traditionAvailable = new LinkedHashMap<>();
+    /** Per-slot replacement cooldown: slot index -> ready-at millis. */
+    private final Map<Integer, Long> traditionCooldowns = new LinkedHashMap<>();
+    private String traditionsVisibility = "PUBLIC";
+    private boolean legacySlotEarned;
+    private boolean legacyWarWon;
+    private boolean legacyCathedralRaised;
+    private boolean legacyTopPrestige;
+    private long identityCrisisUntil;
+    /** Anarchist consensus proposals awaiting assembly ballots are Vote.Type.TRADITION votes; this is the last failed-consensus stamp (diagnostics only). */
+    private long lastConsensusFailedAt;
+
     public Faction(UUID id, String name, String governmentId, String title, UUID leader, long createdAt) {
         this.id = id;
         this.name = name;
@@ -287,6 +306,31 @@ public final class Faction {
     public MilitaryState military() { return military; }
     public com.argutus.factions.model.Constitution constitution() { return constitution; }
     public void setConstitution(com.argutus.factions.model.Constitution v) { this.constitution = v; }
+
+    // ---------- Phase 10 accessors ----------
+    public java.util.List<TraditionSlot> traditions() { return traditions; }
+    public Map<String, Double> traditionProgress() { return traditionProgress; }
+    public Map<String, Long> traditionAvailable() { return traditionAvailable; }
+    public Map<Integer, Long> traditionCooldowns() { return traditionCooldowns; }
+    public String traditionsVisibility() { return traditionsVisibility; }
+    public void setTraditionsVisibility(String v) { this.traditionsVisibility = "HIDDEN".equalsIgnoreCase(v) ? "HIDDEN" : "PUBLIC"; }
+    public boolean traditionsHidden() { return "HIDDEN".equals(traditionsVisibility); }
+    public boolean legacySlotEarned() { return legacySlotEarned; }
+    public void setLegacySlotEarned(boolean v) { this.legacySlotEarned = v; }
+    public boolean legacyWarWon() { return legacyWarWon; }
+    public void setLegacyWarWon(boolean v) { this.legacyWarWon = v; }
+    public boolean legacyCathedralRaised() { return legacyCathedralRaised; }
+    public void setLegacyCathedralRaised(boolean v) { this.legacyCathedralRaised = v; }
+    public boolean legacyTopPrestige() { return legacyTopPrestige; }
+    public void setLegacyTopPrestige(boolean v) { this.legacyTopPrestige = v; }
+    public long identityCrisisUntil() { return identityCrisisUntil; }
+    public void setIdentityCrisisUntil(long v) { this.identityCrisisUntil = v; }
+    public long lastConsensusFailedAt() { return lastConsensusFailedAt; }
+    public void setLastConsensusFailedAt(long v) { this.lastConsensusFailedAt = v; }
+    public TraditionSlot traditionAt(int slot) { for (TraditionSlot t : traditions) if (t.slot() == slot) return t; return null; }
+    public boolean holdsTradition(String traditionId) { for (TraditionSlot t : traditions) if (t.traditionId().equalsIgnoreCase(traditionId)) return true; return false; }
+    /** The founding tradition is the slot acquired via FOUNDING (slot 0 at creation), if still held. */
+    public TraditionSlot foundingTradition() { for (TraditionSlot t : traditions) if ("FOUNDING".equals(t.via())) return t; return null; }
 
     public int memberCount() { return members.size(); }
     public int claimCount() { return claims.size(); }

@@ -16,7 +16,9 @@ public final class Vote {
         /** Phase 3: Anarchist/Collective binding kick vote (payload = target member uuid). */
         KICK,
         /** v1.4.0: constitution amendment vote (payload = articleId + "|" + amendment text). */
-        AMENDMENT
+        AMENDMENT,
+        /** Phase 10: tradition take/replace vote (payload = "take:<tradId>" or "replace:<slot>:<tradId>"). */
+        TRADITION
     }
 
     private final UUID id;

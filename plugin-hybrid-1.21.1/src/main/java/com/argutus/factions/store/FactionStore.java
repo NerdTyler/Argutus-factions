@@ -137,6 +137,24 @@ public final class FactionStore {
                 yaml.set(mb + "joined-at", e.getValue().joinedAt);
                 yaml.set(mb + "contribution", e.getValue().lifetimeContribution);
             }
+            // Phase 10 traditions.
+            yaml.set(base + "traditions-visibility", f.traditionsVisibility());
+            yaml.set(base + "legacy-slot-earned", f.legacySlotEarned());
+            yaml.set(base + "legacy-war-won", f.legacyWarWon());
+            yaml.set(base + "legacy-cathedral", f.legacyCathedralRaised());
+            yaml.set(base + "legacy-top-prestige", f.legacyTopPrestige());
+            yaml.set(base + "identity-crisis-until", f.identityCrisisUntil());
+            int ti = 0;
+            for (var t : f.traditions()) {
+                String tb = base + "traditions." + (ti++) + ".";
+                yaml.set(tb + "id", t.traditionId());
+                yaml.set(tb + "slot", t.slot());
+                yaml.set(tb + "via", t.via());
+                yaml.set(tb + "acquired-at", t.acquiredAt());
+            }
+            for (var e : f.traditionProgress().entrySet()) yaml.set(base + "tradition-progress." + e.getKey(), e.getValue());
+            for (var e : f.traditionAvailable().entrySet()) yaml.set(base + "tradition-available." + e.getKey(), e.getValue());
+            for (var e : f.traditionCooldowns().entrySet()) yaml.set(base + "tradition-cooldowns." + e.getKey(), e.getValue());
             yaml.set(base + "claims", new ArrayList<>(f.claims()));
             for (Map.Entry<String, Long> e : f.claimTimes().entrySet()) {
                 yaml.set(base + "claim-times." + e.getKey().replace(":", ";"), e.getValue());
@@ -158,6 +176,18 @@ public final class FactionStore {
             yaml.set("wars." + e.getKey() + ".ended-at", e.getValue().endedAt);
             yaml.set("wars." + e.getKey() + ".goals", e.getValue().goals);
             yaml.set("wars." + e.getKey() + ".goal-detail", e.getValue().goalDetail);
+        }
+
+        int dsc = 0;
+        for (var d : manager.claimDiscoveries()) {
+            String db = "claim-discoveries." + (dsc++) + ".";
+            yaml.set(db + "claim-key", d.claimKey());
+            yaml.set(db + "holder-faction", d.holderFactionId() == null ? null : d.holderFactionId().toString());
+            yaml.set(db + "holder-player", d.holderPlayerId() == null ? null : d.holderPlayerId().toString());
+            yaml.set(db + "charter", d.charterId());
+            yaml.set(db + "window-ends", d.windowEndsAt());
+            yaml.set(db + "active", d.charterActive());
+            yaml.set(db + "released", d.released());
         }
 
         int vi = 0;
@@ -454,6 +484,26 @@ public final class FactionStore {
                 for (String h : yaml.getStringList(base + "succession-history")) f.successionHistory().add(h);
                 f.setConstitution(loadConstitution(yaml, base + "constitution.", true));
                 loadMilitary(yaml, base + "military.", f);
+                // Phase 10 traditions.
+                f.setTraditionsVisibility(yaml.getString(base + "traditions-visibility", "PUBLIC"));
+                f.setLegacySlotEarned(yaml.getBoolean(base + "legacy-slot-earned", false));
+                f.setLegacyWarWon(yaml.getBoolean(base + "legacy-war-won", false));
+                f.setLegacyCathedralRaised(yaml.getBoolean(base + "legacy-cathedral", false));
+                f.setLegacyTopPrestige(yaml.getBoolean(base + "legacy-top-prestige", false));
+                f.setIdentityCrisisUntil(yaml.getLong(base + "identity-crisis-until", 0));
+                ConfigurationSection tradSec = yaml.getConfigurationSection(base + "traditions");
+                if (tradSec != null) for (String k : tradSec.getKeys(false)) {
+                    String tb = base + "traditions." + k + ".";
+                    f.traditions().add(new Faction.TraditionSlot(
+                            yaml.getString(tb + "id", ""), yaml.getInt(tb + "slot", 0),
+                            yaml.getString(tb + "via", "DEED"), yaml.getLong(tb + "acquired-at", 0)));
+                }
+                ConfigurationSection progSec = yaml.getConfigurationSection(base + "tradition-progress");
+                if (progSec != null) for (String k : progSec.getKeys(false)) f.traditionProgress().put(k, yaml.getDouble(base + "tradition-progress." + k, 0));
+                ConfigurationSection availSec = yaml.getConfigurationSection(base + "tradition-available");
+                if (availSec != null) for (String k : availSec.getKeys(false)) f.traditionAvailable().put(k, yaml.getLong(base + "tradition-available." + k, 0));
+                ConfigurationSection coolSec = yaml.getConfigurationSection(base + "tradition-cooldowns");
+                if (coolSec != null) for (String k : coolSec.getKeys(false)) f.traditionCooldowns().put(Integer.parseInt(k), yaml.getLong(base + "tradition-cooldowns." + k, 0));
                 // Phase 2/3/4 faction state.
                 f.setDoctrineId(yaml.getString(base + "doctrine", "none"));
                 f.setDoctrineCooldownUntil(yaml.getLong(base + "doctrine-cooldown-until", 0));
@@ -707,6 +757,17 @@ public final class FactionStore {
             for (String key : snapSec.getKeys(false)) {
                 manager.snapshots().put(UUID.fromString(key), yaml.getDoubleList("snapshots." + key));
             }
+        }
+        ConfigurationSection discSec = yaml.getConfigurationSection("claim-discoveries");
+        if (discSec != null) for (String k : discSec.getKeys(false)) {
+            String db = "claim-discoveries." + k + ".";
+            String hf = yaml.getString(db + "holder-faction", null);
+            String hp = yaml.getString(db + "holder-player", null);
+            manager.claimDiscoveries().add(new com.argutus.factions.logic.ClaimVeto.Discovery(
+                    yaml.getString(db + "claim-key", ""), hf == null ? null : UUID.fromString(hf),
+                    hp == null ? null : UUID.fromString(hp), yaml.getString(db + "charter", ""),
+                    yaml.getLong(db + "window-ends", 0), yaml.getBoolean(db + "active", true),
+                    yaml.getBoolean(db + "released", false)));
         }
         manager.setLastUpkeepDate(yaml.getString("meta.last-upkeep-date", ""));
         manager.setLastTaxDate(yaml.getString("meta.last-tax-date", ""));

@@ -315,7 +315,7 @@ public final class MilitaryRuntime {
             boolean successionDue = f.interimSince() > 0 && now - f.interimSince() >= days(cfg().getLong("succession.succession-days", 30));
             double grievance = Math.max(f.instabilityUntil() > now ? 0.8 : 0, f.inciteUntil() > now ? 0.6 : 0);
             CrisisMath.Crisis c = CrisisMath.evaluate(f.governmentId(), successionDue, f.interimSince() > 0,
-                    arrearsPressure(f), grievance, false);
+                    arrearsPressure(f), grievance, false, now < f.identityCrisisUntil());
             String kind = c.kind().name();
             if (!kind.equals(f.military().crisisKind())) {
                 f.military().setCrisisKind(kind); f.military().setCrisisPath(c.resolutionPath()); f.military().setCrisisSince(now);

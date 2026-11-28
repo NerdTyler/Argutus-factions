@@ -136,6 +136,64 @@ public final class ArgutusFactions extends JavaPlugin {
         return manager == null ? com.argutus.factions.logic.EspionageAccess.NONE : manager.espionageAccessLevel(actor, target);
     }
 
+    // ======================================================================
+    // Phase 10 PUBLISHED API - the VETO SEAM (Factions OWNS it; Crown CITES it,
+    // Crown SPEC section C12.4 right 3 / C12.7 / section C11 remainder R1) and
+    // the Traditions read API. See SPEC.md Phase 10 implementation record for
+    // the full contract. All methods are install-order independent and safe
+    // to call from Crown's onEnable.
+    // ======================================================================
+
+    /** R15: register a discovered structure for first-refusal claim veto. windowEndsAt<=0 = now + veto.refusal-window-days. */
+    public void registerDiscovery(String claimKey, java.util.UUID holderFactionId, java.util.UUID holderPlayerId, String charterId, long windowEndsAt) {
+        manager.registerDiscovery(claimKey, holderFactionId, holderPlayerId, charterId, windowEndsAt);
+    }
+
+    /** R15: mark a charter active/inactive (expiry/void/transfer stops its vetoes). */
+    public void setCharterActive(String charterId, boolean active) { manager.setCharterActive(charterId, active); }
+
+    /** R15: the holder releases the first-refusal veto over one structure early. */
+    public boolean releaseClaimVeto(String claimKey, java.util.UUID holderFactionId, java.util.UUID holderPlayerId) {
+        return manager.releaseClaimVeto(claimKey, holderFactionId, holderPlayerId);
+    }
+
+    /** R15: the discovery currently vetoing this claim for this claimer, or null. claimKey = "world:cx:cz" (ClaimMap store format). */
+    public com.argutus.factions.logic.ClaimVeto.Discovery activeClaimVeto(String claimKey, java.util.UUID claimerFactionId, java.util.UUID claimerPlayerId) {
+        return manager.activeClaimVeto(claimKey, claimerFactionId, claimerPlayerId);
+    }
+
+    /** R1: register a war-declaration veto, consulted on EVERY declaration path. Return a reason to refuse, null to allow. */
+    public void registerWarDeclarationVeto(com.argutus.factions.logic.WarDeclarationVeto veto) { manager.registerWarDeclarationVeto(veto); }
+
+    /** R1: remove a previously registered war-declaration veto. */
+    public boolean unregisterWarDeclarationVeto(com.argutus.factions.logic.WarDeclarationVeto veto) { return manager.unregisterWarDeclarationVeto(veto); }
+
+    /** R1: first veto reason for a would-be declaration, or null when allowed. */
+    public String warDeclarationVetoReason(java.util.UUID declarerFactionId, java.util.UUID targetFactionId) {
+        return manager.warDeclarationVetoReason(declarerFactionId, targetFactionId);
+    }
+
+    /** Traditions: held tradition ids of a faction (empty when unknown). */
+    public java.util.List<String> traditionIdsOf(java.util.UUID factionId) {
+        var f = manager.byId(factionId);
+        if (f == null) return java.util.List.of();
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (var t : f.traditions()) out.add(t.traditionId());
+        return out;
+    }
+
+    /** Traditions R39: may this viewer see the faction's held traditions (visibility choice / espionage)? */
+    public boolean traditionsVisibleTo(java.util.UUID factionId, java.util.UUID viewer) {
+        var f = manager.byId(factionId);
+        return f != null && manager.traditionsVisibleTo(f, viewer);
+    }
+
+    /** Traditions: feed a faction-level deed counter (zero-build: ledgers call this, never a named player's hands). npcFaction applies the 0.7x R41 pace. */
+    public String recordTraditionProgress(java.util.UUID factionId, String deedKey, double delta, boolean npcFaction) {
+        var f = manager.byId(factionId);
+        return f == null ? "Unknown faction." : manager.recordTraditionProgress(f, deedKey, delta, npcFaction);
+    }
+
     public com.argutus.factions.hook.ConstitutionHook constitutionHook() {
         return constitutionHook;
     }

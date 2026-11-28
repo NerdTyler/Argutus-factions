@@ -65,7 +65,10 @@ protection:
   pvp-in-claims: "enemy-only"   # enemy-only | always | never
 
 war:
-  lapse-days: 7
+  # R67 (Phase 10): the 7-day auto-peace lapse is ABOLISHED. 0 = NO lapse -
+  # wars end only by treaty, victory or exhaustion-forced peace. Set a
+  # positive number of days to reintroduce an inactivity lapse.
+  lapse-days: 0
   truce-max-days-warband: 3
   # Religious wars (ArgutusFaith integration, v1.3.0). Costs are treasury charges.
   religious-declare-cost: 250
@@ -76,6 +79,7 @@ war:
   forced-conversion-score-ratio: 2.0
   forced-conversion-min-score: 50
   settlement-window-hours: 24
+  lift-blockade-default-indemnity: 0   # LIFT BLOCKADE term (Blockades B8.4): default indemnity when the winner names none
 
 # Doctrines (flavor layer): one per faction, change cost + cooldown.
 doctrines:
@@ -275,3 +279,23 @@ military:
     leader-bonus: 0.08
     officer-bonus: 0.04
     hard-cap: 0.12
+
+# Traditions (Phase 10). Every number is a DESIGN DEFAULT from the SPEC
+# Traditions chapter, awaiting Tyler / the closing balance audit.
+traditions:
+  legacy-slot-enabled: true   # R34: the feat-earned 4th slot ships ENABLED
+  town-population: 10         # NPCs section 16.3 ladder, by reference (Town)
+  city-population: 20         # NPCs section 16.3 ladder, by reference (City)
+  replace-cost: 500
+  replace-cooldown-days: 30
+  availability-lapse-days: 90
+  identity-crisis-held-days: 90
+  identity-crisis-days: 14
+  pool-subcap: 10             # traditions together add at most +10 to any one capped pool
+  radius-cap: 3.0
+  npc-deed-pace: 0.7          # R41: NPC factions earn deeds at 0.7x
+  vote-hours: 24
+
+# First-refusal veto seam (Phase 10, R15 - Factions owns it, Crown cites it).
+veto:
+  refusal-window-days: 3      # default window when Crown registers a discovery without an end time (mirrors Crown charters.refusal-window-days)

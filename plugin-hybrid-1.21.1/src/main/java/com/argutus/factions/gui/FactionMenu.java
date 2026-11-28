@@ -58,7 +58,7 @@ public final class FactionMenu implements Listener {
         HUB, FACTION_LIST, FACTION_INFO, MEMBERS, MEMBER_DETAIL, PICKER,
         TREASURY, AMOUNT, SETTAX, CLAIMS, CLAIMS_LIST, CLAIM_MAP, GOVERNMENT, GOV_LIST,
         GOV_DETAIL, TITLES, DOCTRINES, DIPLOMACY, RELATION, POLITICS,
-        SPY_ACTIONS, SPY_TARGETS, VOTE, INFO, CONFIRM, MILITARY, WAR_ORDERS, COUP_APPROACH
+        SPY_ACTIONS, SPY_TARGETS, VOTE, INFO, CONFIRM, MILITARY, WAR_ORDERS, COUP_APPROACH, TRADITIONS, DIPLOMACY_FORM, LETTER_CHANNEL
     }
 
     public enum AnvilMode { CREATE, RENAME, DESC, SECEDE }
@@ -250,6 +250,9 @@ public final class FactionMenu implements Listener {
             case MILITARY -> openMilitary(player);
             case WAR_ORDERS -> openWarOrders(player);
             case COUP_APPROACH -> openCoupApproach(player);
+            case TRADITIONS -> openTraditions(player, holder);
+            case DIPLOMACY_FORM -> openDiplomacyForm(player, holder);
+            case LETTER_CHANNEL -> openLetterChannel(player, holder);
             case SPY_ACTIONS -> openSpyActions(player);
             case SPY_TARGETS -> openSpyTargets(player, holder);
             case VOTE -> openVote(player);
@@ -267,6 +270,8 @@ public final class FactionMenu implements Listener {
             case SPY_TARGETS -> Panel.SPY_ACTIONS;
             case MILITARY, WAR_ORDERS -> Panel.HUB;
             case COUP_APPROACH -> Panel.POLITICS;
+            case TRADITIONS -> Panel.HUB;
+            case DIPLOMACY_FORM, LETTER_CHANNEL -> Panel.DIPLOMACY;
             case RELATION -> Panel.DIPLOMACY;
             case GOV_DETAIL -> Panel.GOV_LIST;
             default -> Panel.HUB;
@@ -308,6 +313,9 @@ public final class FactionMenu implements Listener {
                         f.constitution() != null && f.constitution().reviewPending()
                                 ? "&6Drafted by migration - read it once to clear the highlight." : "Amendments: /f constitution amend"),
                 "do:constitution"));
+        inv.setItem(36, item(Material.BOOK, "&eTraditions &7(" + f.traditions().size() + "/" + m().traditionSlots(f) + ")",
+                List.of("Who your faction IS: held traditions, deed progress,",
+                        "available traditions, replacement, visibility (R39)."), "panel:TRADITIONS"));
         slot = 37;
         Vote v = m().activeVoteFor(f);
         if (v != null) {
@@ -1096,6 +1104,125 @@ public final class FactionMenu implements Listener {
         inv.setItem(26, closeItem());
     }
 
+
+
+    // ------------------------------------------------------------------
+    // Diplomacy FORM choice (Letters section L14, Phase 10 Job 5)
+    // Renders ONLY when ArgutusLetters is present; INSTANT is untouched.
+    // ------------------------------------------------------------------
+
+    private void openDiplomacyForm(Player player, Holder holder) {
+        Faction target = holder.targetFaction == null ? null : m().byId(holder.targetFaction);
+        if (target == null) { openPanel(player, Panel.DIPLOMACY, new Holder(Panel.DIPLOMACY)); return; }
+        Holder h = new Holder(Panel.DIPLOMACY_FORM);
+        h.targetFaction = target.id();
+        h.payload = holder.payload == null ? "plain" : holder.payload;
+        Inventory inv = open(player, h, 27, "&6Declaration form vs " + target.name());
+        inv.setItem(11, item(Material.IRON_SWORD, "&cINSTANT declaration",
+                List.of("The declaration lands NOW, exactly as it always has.",
+                        "&7Its price: the section L7.6 ambush stigma - an instant",
+                        "declaration is entered in the record as what it was."), "forminstant:" + h.payload));
+        inv.setItem(15, item(Material.WRITABLE_BOOK, "&6BY LETTER (ArgutusLetters)",
+                List.of("A Tier 2 DECLARATION rides a courier to " + target.name() + ".",
+                        "&aThe section L7 package: Crown legitimacy credit, reduced",
+                        "&aopening exhaustion, the defender's honest warning - paid",
+                        "&aonly if it arrives intact and honor is kept (section L7.4).",
+                        "Pick the channel next; the pouch carries the R61 warning."), "formletter:" + h.payload));
+        inv.setItem(18, backItem(Panel.DIPLOMACY));
+        inv.setItem(26, closeItem());
+    }
+
+    private void openLetterChannel(Player player, Holder holder) {
+        Faction target = holder.targetFaction == null ? null : m().byId(holder.targetFaction);
+        if (target == null) { openPanel(player, Panel.DIPLOMACY, new Holder(Panel.DIPLOMACY)); return; }
+        Holder h = new Holder(Panel.LETTER_CHANNEL);
+        h.targetFaction = target.id();
+        h.payload = holder.payload == null ? "plain" : holder.payload;
+        Inventory inv = open(player, h, 27, "&6Letter channel to " + target.name());
+        int slot = 10;
+        for (String channel : com.argutus.factions.logic.DiplomacyForm.CHANNELS) {
+            boolean guaranteed = com.argutus.factions.logic.DiplomacyForm.guaranteedChannel(channel);
+            List<String> lore = new ArrayList<>();
+            if (guaranteed) {
+                lore.add("&cR61 WARNING: guaranteed delivery earns ZERO");
+                lore.add("&csection L7 bonuses. The package is paid for risk.");
+            } else {
+                lore.add("A real road, a real courier, a real risk -");
+                lore.add("and the full section L7 package if it arrives intact.");
+            }
+            inv.setItem(slot++, item(guaranteed ? Material.ENDER_CHEST : Material.PAPER,
+                    (guaranteed ? "&e" : "&6") + channel, lore, "letterchannel:" + channel + ":" + h.payload));
+        }
+        inv.setItem(18, backItem(Panel.DIPLOMACY));
+        inv.setItem(26, closeItem());
+    }
+
+    // ------------------------------------------------------------------
+    // Traditions (Phase 10) - parity with /f tradition
+    // ------------------------------------------------------------------
+
+    private void openTraditions(Player player, Holder holder) {
+        Faction f = m().factionOf(player.getUniqueId());
+        if (f == null) {
+            openHub(player);
+            return;
+        }
+        Holder h = new Holder(Panel.TRADITIONS);
+        h.page = holder.page;
+        Inventory inv = open(player, h, 54, "&6Traditions of " + f.name());
+        int pop = m().traditionPopulation(f);
+        List<ItemStack> items = new ArrayList<>();
+        items.add(item(Material.NETHER_STAR, "&6Slots: &f" + f.traditions().size() + "/" + m().traditionSlots(f)
+                        + " &7(" + com.argutus.factions.logic.TraditionMath.tierName(pop) + " tier)",
+                List.of("Population " + pop + " = " + f.memberCount() + " players + " + (pop - f.memberCount())
+                                + " citizens, counted TOGETHER (R35).",
+                        "Decision rule: " + com.argutus.factions.logic.TraditionMath.decisionRule(f.governmentId())
+                                + " | Legacy slot: " + (f.legacySlotEarned() ? "earned" : "not yet earned (feat)"),
+                        "Visibility: " + f.traditionsVisibility() + " (R39)"), null));
+        // Held traditions - click a held tradition with a takeable replacement target cycles to replace choices below.
+        for (var slot : f.traditions()) {
+            var t = com.argutus.factions.logic.TraditionMath.Trad.byId(slot.traditionId());
+            if (t == null) continue;
+            items.add(item(Material.ENCHANTED_BOOK, "&aSlot " + slot.slot() + ": " + t.display,
+                    List.of("&o\"" + t.flavor + "\"",
+                            com.argutus.factions.logic.TraditionMath.effectSummary(t),
+                            "Acquired via " + slot.via() + ". To replace: click an AVAILABLE",
+                            "tradition below and choose this slot in chat-free flow -",
+                            "replacements run through the confirm screen."), null));
+        }
+        // Available / gate-met / founding traditions - clickable takes.
+        var ctx = m().traditionGateContext(f);
+        boolean foundingOpen = f.traditions().isEmpty();
+        for (var t : com.argutus.factions.logic.TraditionMath.Trad.values()) {
+            if (f.holdsTradition(t.id)) continue;
+            boolean available = f.traditionAvailable().containsKey(t.id);
+            boolean takeable = available || com.argutus.factions.logic.TraditionMath.takeable(t, ctx, m().traditionProgressOf(f, t));
+            boolean founding = foundingOpen && com.argutus.factions.logic.TraditionMath.foundingEligible(t, ctx);
+            double prog = m().traditionProgressOf(f, t);
+            List<String> lore = new ArrayList<>();
+            lore.add("&o\"" + t.flavor + "\"");
+            lore.add("Gate/deed: " + t.gateText);
+            if (t.deedKey != null) lore.add("Progress: " + Math.round(prog) + " / " + t.deedThreshold + " (" + t.deedKey + ")");
+            lore.add(com.argutus.factions.logic.TraditionMath.effectSummary(t));
+            String action = null;
+            if (founding) { lore.add("&aFOUNDING PICK - click to found your identity on this."); action = "traditionfounding:" + t.id; }
+            else if (takeable && f.traditions().size() < m().traditionSlots(f)) { lore.add("&aAVAILABLE - click to take it (your government's decision rule applies)."); action = "traditiontake:" + t.id; }
+            else if (takeable) { lore.add("&eTakeable, but no free slot - replacement (slot 0 shown; use /f tradition replace <slot> " + t.id + " for other slots):"); action = "traditionreplace:0:" + t.id; }
+            else lore.add("&7Not yet earned - progress is the faction's own and always private.");
+            items.add(item(takeable || founding ? Material.WRITABLE_BOOK : Material.BOOK,
+                    (takeable || founding ? "&e" : "&7") + t.display, lore, action));
+        }
+        items.add(item(f.traditionsHidden() ? Material.ENDER_EYE : Material.ENDER_PEARL,
+                "&eVisibility: " + f.traditionsVisibility(),
+                List.of("R39: PUBLIC = anyone reads your held traditions in /f info;",
+                        "HIDDEN = members only, outsiders need espionage. Leader only - click to toggle."), "traditionvisibility"));
+        items.add(item(Material.OAK_SIGN, "&eFirst-refusal vetoes",
+                List.of("Your registered discoveries and their windows: /f veto",
+                        "Stand in a vetoed chunk and click to release YOUR veto there."), "vetorelease"));
+        fillList(inv, items, h.page);
+        h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
+    }
+
     // ------------------------------------------------------------------
     // Diplomacy
     // ------------------------------------------------------------------
@@ -1169,6 +1296,13 @@ public final class FactionMenu implements Listener {
                                 "Co-religionists only."), "rel:JOINWAR"));
                 break;
             }
+        }
+        // LIFT BLOCKADE settlement term (Blockades B8.4 door 1): shown while at war with the target.
+        if (rel == Relation.ENEMY && m().warData(mine, target) != null) {
+            inv.setItem(17, item(Material.IRON_BARS, "&6Settlement: LIFT BLOCKADE",
+                    List.of("Winner's term, chosen BEFORE peace: lifts all YOUR",
+                            "blockades in this war. Indemnity: name one in chat via",
+                            "/f settlement LIFT_BLOCKADE <amount>, or click for none."), "rel:LIFTBLOCKADE"));
         }
         inv.setItem(18, backItem(Panel.DIPLOMACY));
         inv.setItem(26, closeItem());
@@ -1798,6 +1932,87 @@ public final class FactionMenu implements Listener {
             }
             return;
         }
+        if (action.startsWith("forminstant:")) {
+            // INSTANT: the historical confirm + declaration, byte-identical.
+            Holder h = new Holder(Panel.RELATION);
+            h.targetFaction = holder.targetFaction;
+            String kind = action.substring("forminstant:".length());
+            Faction target = holder.targetFaction == null ? null : m().byId(holder.targetFaction);
+            if (target == null) { openPanel(player, Panel.DIPLOMACY, new Holder(Panel.DIPLOMACY)); return; }
+            if (kind.equals("religious")) {
+                askConfirm(player, "Declare RELIGIOUS war on " + target.name(),
+                        List.of("Needs ArgutusFaith and a religious casus belli.",
+                                "Casus belli evidence will be shown in chat.",
+                                "Treasury is charged on declaration."),
+                        () -> { act(player, "war", target.name(), "religious"); reopen(player, Panel.DIPLOMACY); }, Panel.DIPLOMACY);
+            } else {
+                askConfirm(player, "Declare war on " + target.name(),
+                        List.of("War enables PvP and overclaiming between your factions.",
+                                "Your government may turn this into a vote instead.",
+                                "&7Instant form: entered as what it was - the section L7.6 ambush stigma is the price of speed."),
+                        () -> { act(player, "war", target.name()); reopen(player, Panel.DIPLOMACY); }, Panel.DIPLOMACY);
+            }
+            return;
+        }
+        if (action.startsWith("formletter:")) {
+            Holder h = new Holder(Panel.LETTER_CHANNEL);
+            h.targetFaction = holder.targetFaction;
+            h.payload = action.substring("formletter:".length());
+            openPanel(player, Panel.LETTER_CHANNEL, h);
+            return;
+        }
+        if (action.startsWith("letterchannel:")) {
+            String[] parts = action.substring("letterchannel:".length()).split(":");
+            String channel = parts[0];
+            String kind = parts.length > 1 ? parts[1] : "plain";
+            Faction target = holder.targetFaction == null ? null : m().byId(holder.targetFaction);
+            if (target == null) { openPanel(player, Panel.DIPLOMACY, new Holder(Panel.DIPLOMACY)); return; }
+            if (kind.equals("religious")) act(player, "war", target.name(), "religious", "letter", channel);
+            else act(player, "war", target.name(), "letter", channel);
+            reopen(player, Panel.DIPLOMACY);
+            return;
+        }
+        if (action.startsWith("traditiontake:")) {
+            String id = action.substring("traditiontake:".length());
+            act(player, "tradition", "take", id);
+            reopen(player, Panel.TRADITIONS);
+            return;
+        }
+        if (action.startsWith("traditionfounding:")) {
+            String id = action.substring("traditionfounding:".length());
+            act(player, "tradition", "founding", id);
+            reopen(player, Panel.TRADITIONS);
+            return;
+        }
+        if (action.startsWith("traditionreplace:")) {
+            // traditionreplace:<slot>:<newId> - replacement carries cost + possible REPUDIATION (R37): confirm first.
+            String[] parts = action.substring("traditionreplace:".length()).split(":");
+            String slotIdx = parts[0];
+            String newId = parts.length > 1 ? parts[1] : "";
+            var cur = f == null ? null : f.traditionAt(Integer.parseInt(slotIdx));
+            boolean repudiation = cur != null && com.argutus.factions.logic.TraditionMath.isRepudiation(
+                    "FOUNDING".equals(cur.via()),
+                    Math.max(0, (System.currentTimeMillis() - cur.acquiredAt()) / 86_400_000L),
+                    plugin.getConfig().getLong("traditions.identity-crisis-held-days", 90));
+            askConfirm(player, "Replace tradition in slot " + slotIdx,
+                    List.of("Costs " + FactionManager.money(plugin.getConfig().getDouble("traditions.replace-cost", 500))
+                                    + " from the treasury; 30-day slot cooldown.",
+                            repudiation ? "&5REPUDIATION: this files a crisis input AND a Crown TRADITION_REPUDIATED legitimacy event (R37)."
+                                    : "An ordinary swap - Factions-internal only."),
+                    () -> { act(player, "tradition", "replace", slotIdx, newId); reopen(player, Panel.TRADITIONS); },
+                    Panel.TRADITIONS);
+            return;
+        }
+        if (action.equals("traditionvisibility")) {
+            act(player, "tradition", "visibility", f != null && f.traditionsHidden() ? "public" : "hidden");
+            reopen(player, Panel.TRADITIONS);
+            return;
+        }
+        if (action.equals("vetorelease")) {
+            act(player, "veto", "release");
+            reopen(player, Panel.TRADITIONS);
+            return;
+        }
         if (action.startsWith("do:")) {
             handleDo(player, holder, action.substring("do:".length()));
             return;
@@ -1881,6 +2096,13 @@ public final class FactionMenu implements Listener {
             return;
         }
         String name = target.name();
+        if (relation.equals("RWAR") && m().lettersHook().present()) {
+            Holder h = new Holder(Panel.DIPLOMACY_FORM);
+            h.targetFaction = target.id();
+            h.payload = "religious";
+            openPanel(player, Panel.DIPLOMACY_FORM, h);
+            return;
+        }
         if (relation.equals("RWAR")) {
             askConfirm(player, "Declare RELIGIOUS war on " + name,
                     List.of("Needs ArgutusFaith and a religious casus belli.",
@@ -1892,9 +2114,27 @@ public final class FactionMenu implements Listener {
                     }, Panel.DIPLOMACY);
             return;
         }
+        if (relation.equals("LIFTBLOCKADE")) {
+            askConfirm(player, "Settlement term: LIFT BLOCKADE vs " + name,
+                    List.of("Chosen BEFORE peace. Lifts all YOUR blockades in this war.",
+                            "No indemnity on a click - name one via /f settlement LIFT_BLOCKADE <amount>.",
+                            "Only the WINNER's leader may impose terms."),
+                    () -> {
+                        act(player, "settlement", "LIFT_BLOCKADE");
+                        reopen(player, Panel.DIPLOMACY);
+                    }, Panel.DIPLOMACY);
+            return;
+        }
         if (relation.equals("JOINWAR")) {
             act(player, "joinwar", name);
             reopen(player, Panel.DIPLOMACY);
+            return;
+        }
+        if (relation.equals("WAR") && m().lettersHook().present()) {
+            Holder h = new Holder(Panel.DIPLOMACY_FORM);
+            h.targetFaction = target.id();
+            h.payload = "plain";
+            openPanel(player, Panel.DIPLOMACY_FORM, h);
             return;
         }
         if (relation.equals("WAR")) {

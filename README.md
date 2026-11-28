@@ -17,7 +17,12 @@ its wars and politics play out.
 
 ## Versions
 
-- **1.3.0 / 1.3.0-hybrid1** — current release: religious wars (ArgutusFaith
+- **1.6.0 / 1.6.0-hybrid1** — current release: Phase 10 — Traditions
+  (16, R34–R41), the R15 first-refusal veto seam + war-declaration veto
+  seam, R67 war-lapse abolition (no auto-peace by default), the
+  LIFT_BLOCKADE settlement term (Blockades §B8.4), and the diplomacy
+  INSTANT/BY-LETTER form choice (Letters §L14). See SPEC.md.
+- **1.3.0 / 1.3.0-hybrid1** — religious wars (ArgutusFaith
   integration — war types, casus belli gate, Call to the Faithful, war score,
   religious settlements, religious-war annexation limit). See SPEC.md.
 - **1.1.0** — Phases 1–4: governments, taxes, coups,

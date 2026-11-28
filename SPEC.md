@@ -1971,3 +1971,125 @@ faction members and the factionless alike (scouting is the use case);
 the claims list remains the viewer's own faction only (a factionless
 player gets the clean "not in a faction" answer). No new admin surface
 was needed.
+
+---
+
+## PHASE 10 — implementation (v1.6.0 / 1.6.0-hybrid1, built 2026-11-27, both variants)
+
+BUILD + TEST ONLY — staged jars at `staged-phase10/`, not deployed.
+230/230 tests per variant (206 baseline + 24 new).
+
+### Job 1 — Traditions (chapter above, rulings R34–R41)
+- Pure `logic/TraditionMath`: all 16 traditions with gates/deeds; slots =
+  1 founding + Town (10) + City (20) with tier population = PLAYER MEMBERS
+  + CITIZENS COUNTED TOGETHER (R35 as superseded — `combinedPopulation`,
+  unit-tested against the max-of-either reading); legacy 4th slot SHIPS
+  ENABLED (`traditions.legacy-slot-enabled: true`), feat-earned only
+  (war won / cathedral / top PrestigeMath band "Legendary").
+- Gates: deed-locked traditions are never founding picks; R36 no age
+  floor beyond the gate; R38 asymmetry KEPT and unit-tested — Night
+  Worship reads the EFFECTIVE vampire share (`RacesHook.raceIdOf`, which
+  prefers `getEffectiveRace`), Rooted Groves reads the BASE Treant share
+  (new `RacesHook.baseRaceIdOf`, getRace only).
+- Decision rules mirror `ConstitutionMath.amendmentRule`'s shape
+  (`TraditionMath.decisionRule`); vote governments route through the
+  existing Vote machinery (new `Vote.Type.TRADITION`); Anarchist =
+  CONSENSUS (R40): zero objections + ≥half the assembly participating,
+  enforced in `resolveVote` — a failed consensus changes nothing.
+- Replacement: 500 treasury, 30-day per-slot cooldown. REPUDIATION
+  (founding tradition, or held ≥90 days — R37) does BOTH: stamps
+  `identityCrisisUntil`, which the hourly `CrisisMath.evaluate` (new
+  IDENTITY kind) reads in MilitaryRuntime, AND files
+  `TRADITION_REPUDIATED` to Crown's legitimacy ledger through Crown's
+  own path (`hook/CrownHook`: dedicated event method if Crown exposes
+  one, else CrownManager's ledger append; FactionEvents fallback so the
+  fact is never lost). Ordinary young swaps stay Factions-internal.
+- Stacking: traditions feed the existing pools as a fourth additive
+  source with the per-pool sub-cap +10 (`traditions.pool-subcap`,
+  `FactionManager.traditionPoolPoints`); radius stacking order and the
+  ×3 cap live in `TraditionMath.stackedRadius` (spec worked case tested).
+- Deeds: faction-level counters via `recordTraditionProgress` (public
+  API + admin command) fed from faction ledgers — zero-build by
+  construction; NPC pace 0.7× (R41). Availability lapses after 90 days
+  on the daily (04:00) cycle. Visibility R39: `traditions-visibility`
+  PUBLIC/HIDDEN, leader-set; HIDDEN reads require membership or
+  espionage access (`traditionsVisibleTo`).
+- Persistence: per-faction in factions.yml (held slots, progress,
+  available, cooldowns, visibility, legacy feats, crisis stamp).
+- Surfaces: /f hub Traditions panel (held, progress, available with
+  take/founding clicks, replacement via confirm screen with the
+  REPUDIATION warning shown BEFORE confirm, visibility toggle, veto
+  release) + `/f tradition list|info|progress|take|founding|replace|
+  visibility|propose` with tab completion + `/f admin tradition
+  status|grant|revoke|progress|legacy`. Founding pick: creation now
+  prompts the founder; the pick itself is panel/command (the PickMenu
+  government flow is unchanged).
+
+### Job 2 — R15 veto seam (Factions owns; Crown §C12 cites)
+- Pure `logic/ClaimVeto` + registry in FactionManager, persisted in
+  factions.yml (`claim-discoveries`). Claim identity is the claim
+  viewer's store format (`world:cx:cz`, `ClaimMap.Coord.key()`) — no
+  new claim state. `claimChunk` checks the veto FIRST: a third party's
+  claim over a DISCOVERED structure inside an ACTIVE charter's running
+  first-refusal window is REFUSED outright, no charge; outside the
+  window/door charters block nothing (all unit-tested).
+- War half (§C11 remainder R1): `logic/WarDeclarationVeto` callbacks
+  registered on the manager are consulted at the top of the full
+  `declareWar` — every declaration path (direct, voted, religious,
+  goals) passes through it.
+- Published contract (on `ArgutusFactions` + FactionManager):
+  `registerDiscovery(claimKey, holderFactionId, holderPlayerId,
+  charterId, windowEndsAt)`, `setCharterActive(charterId, active)`,
+  `releaseClaimVeto(claimKey, holderFactionId, holderPlayerId)`,
+  `activeClaimVeto(claimKey, claimerFactionId, claimerPlayerId)`,
+  `registerWarDeclarationVeto(WarDeclarationVeto)`,
+  `unregisterWarDeclarationVeto(...)`,
+  `warDeclarationVetoReason(declarer, target)`.
+  Player surfaces: `/f veto` (list mine + blocking-here), `/f veto
+  release`; admin `/f admin veto list|register|charter`.
+
+### Job 3 — R67 abolition
+- The 7-day auto-peace lapse is REMOVED from shipped behavior:
+  `war.lapse-days` now defaults to **0 = NO lapse** (`logic/
+  WarLapseMath`; the daily cycle only lapses when a positive value is
+  configured). Wars end by treaty/victory/exhaustion-forced peace.
+
+### Job 4 — LIFT BLOCKADE settlement term (Blockades §B8.4, door 1)
+- `LIFT_BLOCKADE` joins `/f settlement`'s term list and applies to ANY
+  war the leader's faction is winning (blockades are not religious-only),
+  chosen BEFORE peace like every term, once per war. Optional indemnity
+  (`/f settlement LIFT_BLOCKADE [amount]`, default
+  `war.lift-blockade-default-indemnity: 0`) transfers loser treasury →
+  winner treasury; an unaffordable indemnity refuses the term.
+- Lift rides `hook/BlockadesHook`. DOCUMENTED CONTRACT for deploy-time
+  verification: Blockades 1.0.0 exposes NO lift-by-war API (public
+  surface is reads only), so the hook probes for
+  `liftBlockadesForWar(String warId, String blockaderUuid, double)` /
+  `liftForWar(...)` on the Blockades plugin or its manager — warId is
+  the Factions pair key, the same key Blockades' FactionsHook derives.
+  Until Blockades grows it, the term records + emits the
+  `lift_blockade` FactionEvent/Gazette line, the indemnity moves at
+  settlement, and the blockades stand down under Blockades' own
+  war-ended closure when the peace lands. GUI parity: Diplomacy →
+  relation panel gains a "Settlement: LIFT BLOCKADE" confirm button
+  while at war (no-indemnity form; the amount form is the command).
+
+### Job 5 — Diplomacy FORM choice (Letters §L14)
+- When ArgutusLetters is present, the relation panel's Declare War /
+  Declare RELIGIOUS War buttons route through a FORM panel: INSTANT
+  (the historical confirm + declaration, byte-identical; §L7.6 stigma
+  named on it) or BY LETTER (channel picker: NPC_COURIER,
+  PLAYER_CARRIER, CONTRACT_COURIER, DIPLOMATIC_POUCH — the pouch
+  carries the R61 warning: guaranteed delivery earns ZERO §L7
+  bonuses). Without Letters, the LETTER option does not render and
+  the panel is exactly as before.
+- Text parity (§L14's own syntax): `/f war <target> [religious]
+  [territorial] letter [CHANNEL]` — instant syntax untouched. LETTER
+  hands the act to Letters' dispatch surface (`hook/LettersHook` →
+  manager `createDraft` Tier 2 DECLARATION + `dispatch`); NO instant
+  declaration and no instant religious charge — the war opens through
+  the letter's delivery. Vote governments thread the form through the
+  WAR vote (`pendingLetterWars`, consumed in `executeVote`); a failed
+  dispatch after a passed vote declares nothing and says why.
+- Pure `logic/DiplomacyForm` (form/channel parsing, R61 predicate)
+  is unit-tested.
