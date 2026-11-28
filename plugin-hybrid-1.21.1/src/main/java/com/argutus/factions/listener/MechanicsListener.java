@@ -48,6 +48,19 @@ public final class MechanicsListener implements Listener {
 
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
+        // Phase 9 login notices: open muster + THE APPROACH (event-driven, no standing menu).
+        {
+            FactionManager mgr = plugin.manager();
+            Faction own = mgr.factionOf(event.getPlayer().getUniqueId());
+            if (own != null) {
+                var s = mgr.soldier(own, event.getPlayer().getUniqueId());
+                if (s != null && s.musterAlertPending()) mgr.msg(event.getPlayer(), "&cMUSTER OPEN - rally " + own.military().rallyPoint() + " - /f military answer");
+                if (own.military().approachActive() && own.military().approachChoices().containsKey(event.getPlayer().getUniqueId())
+                        && own.military().approachChoices().get(event.getPlayer().getUniqueId()).isEmpty())
+                    mgr.msg(event.getPlayer(), "&5THE APPROACH awaits your secret answer: /f military approach join|loyal|aside");
+                if (!"NONE".equals(own.military().crisisKind())) mgr.msg(event.getPlayer(), "&5Constitutional crisis: " + own.military().crisisKind() + " - " + own.military().crisisPath());
+            }
+        }
         FactionManager manager = plugin.manager();
         Faction f = manager.factionOf(event.getPlayer().getUniqueId());
         if (f != null && f.leader().equals(event.getPlayer().getUniqueId())) {

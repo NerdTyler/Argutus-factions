@@ -7,6 +7,12 @@ import java.util.Map;
 /** Pure racial-composition math (SPEC: Ethnostate vs Melting Pot). No Bukkit types. */
 public final class CompositionMath {
 
+    /** Top share at or above which a faction is an ETHNOSTATE (used by classify + nearLine). */
+    public static final double ETHNOSTATE_THRESHOLD = 0.90;
+
+    /** Top share at or above which a faction is DOMINANT (used by classify + nearLine). */
+    public static final double DOMINANT_THRESHOLD = 0.75;
+
     private CompositionMath() {
     }
 
@@ -45,9 +51,9 @@ public final class CompositionMath {
         CompositionStatus status;
         if (total < 4) {
             status = CompositionStatus.FOUNDING;
-        } else if (share >= 0.90) {
+        } else if (share >= ETHNOSTATE_THRESHOLD) {
             status = CompositionStatus.ETHNOSTATE;
-        } else if (share >= 0.75) {
+        } else if (share >= DOMINANT_THRESHOLD) {
             status = CompositionStatus.DOMINANT;
         } else if (distinct >= 4 && share <= 0.40) {
             status = CompositionStatus.MELTING_POT;
@@ -55,6 +61,26 @@ public final class CompositionMath {
             status = CompositionStatus.MIXED;
         }
         return new Result(status, topRace, share, distinct, total);
+    }
+
+    /**
+     * Near-the-line check (v1.4.1): true when an ETHNOSTATE's state share is
+     * within band above the ethnostate threshold (share < 0.90 + band), or a
+     * DOMINANT faction's share is within band above the dominant threshold
+     * (share < 0.75 + band) - i.e. a few departures, or a single cure, could
+     * end the status. All other statuses (and null) are never near the line.
+     * A negative band is treated as 0.
+     */
+    public static boolean nearLine(CompositionStatus status, double stateShare, double band) {
+        if (status == null) {
+            return false;
+        }
+        double b = Math.max(0.0, band);
+        return switch (status) {
+            case ETHNOSTATE -> stateShare < ETHNOSTATE_THRESHOLD + b;
+            case DOMINANT -> stateShare < DOMINANT_THRESHOLD + b;
+            default -> false;
+        };
     }
 
     /** Cohesion points used by coup thresholds: ETHNOSTATE +15, DOMINANT +5, MELTING_POT -10, else 0. */

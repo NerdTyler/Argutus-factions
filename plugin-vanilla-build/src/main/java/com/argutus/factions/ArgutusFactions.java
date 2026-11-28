@@ -125,6 +125,17 @@ public final class ArgutusFactions extends JavaPlugin {
     }
 
     /** Constitution gate API (v1.4.0) - see hook.ConstitutionHook. */
+    private com.argutus.factions.hook.MilitaryHook militaryHook;
+    /** Phase 9 public military API for other plugins (NPCs wave). */
+    public com.argutus.factions.hook.MilitaryHook militaryHook() {
+        if (militaryHook == null && manager != null) militaryHook = new com.argutus.factions.hook.MilitaryHook(manager);
+        return militaryHook;
+    }
+    /** Phase 9 espionage seam: best access level of one faction inside a target. */
+    public com.argutus.factions.logic.EspionageAccess espionageAccessLevel(java.util.UUID actor, java.util.UUID target) {
+        return manager == null ? com.argutus.factions.logic.EspionageAccess.NONE : manager.espionageAccessLevel(actor, target);
+    }
+
     public com.argutus.factions.hook.ConstitutionHook constitutionHook() {
         return constitutionHook;
     }

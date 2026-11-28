@@ -157,6 +157,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             case "spy" -> spy(player, args);
             case "watch" -> watch(player, args);
             case "composition" -> composition(player);
+            case "policy" -> policy(player, args);
             case "rite" -> rite(player);
             case "deputy" -> deputy(player, args);
             case "board" -> board(player);
@@ -167,6 +168,8 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             case "joinwar" -> joinwar(player, args);
             case "settlement" -> settlement(player, args);
             case "heir" -> heir(player, args);
+            case "military", "army" -> military(player, args);
+            case "mercenary", "merc" -> mercenary(player);
             case "constitution" -> constitution(player, args);
             default -> {
                 m().msg(player, "&cUnknown command. /f help");
@@ -197,8 +200,15 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 "&e/f rite &7(Theocracy) &7/ &e/f deputy <player> &7(Fascist) &7/ &e/f board &7(Oligarchy) &7/ &e/f council &7(Technocracy)",
                 "&e/f secede <name> &7(Feudal lord) &7/ &e/f civilwar amnesty|exile|survive &7/ &e/f overclaim &7(war only)",
                 "&e/f desc <text> &7/ &erename <name> &7/ &eopen &7/ &eclose &7/ &edisband",
+                "&e/f policy vampirewelcome on|off &7- vampires of any race welcome here (leader)",
                 "&e/f heir <player> &7- name your succession heir (leader) &7/ &e/f heir clear",
                 "&e/f constitution &7- read your constitution &7/ &e/f constitution amend <article> <text>",
+                "&e/f military &7- your service record, payroll, postings, musters, reserves, crisis & prestige",
+                "&e/f military enlist|discharge|recall|train|commend <player>|approve <player>|demote <player> <cause>",
+                "&e/f military post garrison <claim>|patrol <route> &7/ &e/f military muster [rally] &7/ &e/f military answer",
+                "&e/f military dispatch <DEFEND|PATROL|RAID|ESCORT|GARRISON_RELIEF> <ROE> <target> [commander] &7/ &e/f military reports|parties|approach join|loyal|aside",
+                "&e/f war <faction> goal <TRIBUTE|EXPLOITATION|TOLL|STOCKPILE|ACKNOWLEDGMENT|MONUMENT|FLAG> <detail...> &7- LIMITED war goals (each with its own CB line)",
+                "&e/f mercenary &7- open the mercenary board (ArgutusNPCs door)",
         };
         for (String line : lines) {
             player.sendMessage(FactionManager.color(line));
@@ -263,6 +273,13 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 + (f.compositionRace() != null ? " (" + f.compositionRace() + " "
                 + Math.round(f.compositionShare() * 100) + "%)" : "")
                 + " &7| Watch: &f" + (plugin.politics().watchActive(f) ? "on" : "off")));
+        player.sendMessage(FactionManager.color("&7Prestige: &f" + f.military().prestige()
+                + " (" + com.argutus.factions.logic.PrestigeMath.rating(f.military().prestige()) + ")"
+                + " &7| Army: &f" + f.military().activeSoldiers() + " standing"
+                + " &7| Crisis: &f" + f.military().crisisKind()));
+        if (f.vampireWelcome()) {
+            player.sendMessage(FactionManager.color("&dPolicy: vampires of any race are welcome here."));
+        }
         if ("oligarchy".equals(f.governmentId())) {
             StringBuilder board = new StringBuilder();
             for (UUID member : m().boardOf(f)) {
@@ -1364,6 +1381,19 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             return;
         }
         GovernmentModule gov = m().govOf(f);
+        // Phase 9 LIMITED war goals: /f war <faction> goal <GOAL> <detail...>
+        if (args.length >= 4 && args[2].equalsIgnoreCase("goal")) {
+            if (rank(player, f) != Rank.LEADER) { m().msg(player, "&cOnly the leader declares war."); return; }
+            String goal = args[3].toUpperCase();
+            java.util.Set<String> resource = java.util.Set.of("TRIBUTE", "EXPLOITATION", "TOLL", "STOCKPILE");
+            java.util.Set<String> prestige = java.util.Set.of("ACKNOWLEDGMENT", "MONUMENT", "FLAG");
+            if (!resource.contains(goal) && !prestige.contains(goal)) { m().msg(player, "&cGoals: TRIBUTE EXPLOITATION TOLL STOCKPILE ACKNOWLEDGMENT MONUMENT FLAG"); return; }
+            String detail = args.length > 4 ? String.join(" ", java.util.Arrays.copyOfRange(args, 4, args.length)) : "";
+            if (resource.contains(goal) && detail.isBlank()) { m().msg(player, "&cResource goals name their target: /f war <faction> goal " + goal + " <resource claim / route / warehouse>"); return; }
+            m().declareWarWithGoals(f, target, player.getName(), java.util.Set.of(goal), detail,
+                    "declared in the /f war goal command by " + player.getName() + " (per-goal CB recorded at declaration)");
+            return;
+        }
         if ("anarchist".equals(f.governmentId())) {
             m().msg(player, "&cAn Anarchist Free Association cannot declare formal war. Members PvP as individuals.");
             return;
@@ -1954,10 +1984,45 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             default -> m().msg(player, "&7No composition effects at this size/mix. 4+ members to count; "
                     + "90%+ one race = Ethnostate, 75-89% = Dominant, 4+ races none above 40% = Melting Pot.");
         }
+        double band = plugin.getConfig().getDouble("composition.near-line-band", 0.10);
+        if (com.argutus.factions.logic.CompositionMath.nearLine(status, f.compositionShare(), band)) {
+            m().msg(player, "&eNear the line: a few departures \u2014 or a single cure \u2014 could end your "
+                    + status.display() + ".");
+        }
+        if (f.vampireWelcome()) {
+            m().msg(player, "&dPolicy: vampires of any race are welcome here.");
+        }
         if (m().isCursed(f)) {
             m().msg(player, "&5Your Theocracy is CURSED: Strength at the Cursed Altar, +25% vs living mobs, "
                     + "fire-resistant rebirth - and holy ground burns you.");
         }
+    }
+
+    /** Faction policies (v1.4.1). Currently: vampirewelcome - vampires of any race are welcome here. Leader only. */
+    private void policy(Player player, String[] args) {
+        if (needFaction(player)) {
+            return;
+        }
+        Faction f = own(player);
+        if (args.length < 2 || !args[1].equalsIgnoreCase("vampirewelcome")) {
+            m().msg(player, "&cUsage: /f policy vampirewelcome <on|off> - currently "
+                    + (f.vampireWelcome() ? "ON" : "OFF") + ".");
+            return;
+        }
+        if (rank(player, f) != Rank.LEADER) {
+            m().msg(player, "&cOnly the leader sets faction policy.");
+            return;
+        }
+        if (args.length < 3 || !(args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("off"))) {
+            m().msg(player, "&cUsage: /f policy vampirewelcome <on|off> - currently "
+                    + (f.vampireWelcome() ? "ON" : "OFF") + ".");
+            return;
+        }
+        boolean on = args[2].equalsIgnoreCase("on");
+        f.setVampireWelcome(on);
+        m().save();
+        m().msg(player, "&dVampire policy: vampires of any race are "
+                + (on ? "WELCOME here (vampirewelcome ON)." : "no longer welcome here (vampirewelcome OFF)."));
     }
 
     private void rite(Player player) {
@@ -2073,13 +2138,97 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         }
     }
 
+    // ---------------- Phase 9: military ----------------
+    private void military(Player player, String[] args) {
+        if (needFaction(player)) return;
+        Faction f = own(player);
+        var rt = m().militaryRuntime();
+        if (args.length < 2) { militaryInfo(player, f); return; }
+        switch (args[1].toLowerCase()) {
+            case "enlist" -> err(player, rt.enlist(f, player.getUniqueId()));
+            case "discharge" -> err(player, rt.discharge(f, player.getUniqueId(), false));
+            case "recall" -> err(player, rt.recallReserve(f, player.getUniqueId()));
+            case "answer" -> err(player, rt.answerMuster(f, player.getUniqueId()));
+            case "train" -> err(player, rt.train(f, player.getUniqueId(), player.getUniqueId()));
+            case "muster" -> err(player, rt.muster(f, player.getUniqueId(), args.length > 2 ? String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)) : ""));
+            case "commend", "approve", "demote" -> {
+                if (args.length < 3) { m().msg(player, "&cUsage: /f military " + args[1] + " <player>"); return; }
+                OfflinePlayer t = Bukkit.getOfflinePlayer(args[2]);
+                if (args[1].equalsIgnoreCase("commend")) err(player, rt.commend(f, player.getUniqueId(), t.getUniqueId()));
+                else if (args[1].equalsIgnoreCase("approve")) err(player, rt.approvePromotion(f, player.getUniqueId(), t.getUniqueId()));
+                else err(player, rt.demote(f, player.getUniqueId(), t.getUniqueId(), args.length > 3 ? String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)) : "Demoted for cause"));
+            }
+            case "post" -> {
+                if (args.length < 4) { m().msg(player, "&cUsage: /f military post garrison <world:x:z> | patrol <route>"); return; }
+                String kind = args[2].equalsIgnoreCase("garrison") ? "GARRISON" : "PATROL";
+                err(player, rt.post(f, player.getUniqueId(), player.getUniqueId(), kind, args[3]));
+            }
+            case "unpost" -> err(player, rt.post(f, player.getUniqueId(), player.getUniqueId(), "", ""));
+            case "dispatch" -> {
+                if (args.length < 5) { m().msg(player, "&cUsage: /f military dispatch <DEFEND|PATROL|RAID|ESCORT|GARRISON_RELIEF> <WEAPONS_FREE|SOLDIERS_ONLY|CAPTURE_PREFERRED> <target> [citizen commander]"); return; }
+                try {
+                    var order = com.argutus.factions.logic.MusterMath.OrderType.valueOf(args[2].toUpperCase());
+                    var roe = com.argutus.factions.logic.MusterMath.Roe.valueOf(args[3].toUpperCase());
+                    java.util.List<String> members = new ArrayList<>();
+                    for (var s : f.military().soldiers().values()) if (s.status() == com.argutus.factions.model.Soldier.Status.ACTIVE) members.add(s.player().toString());
+                    err(player, rt.dispatch(f, player.getUniqueId(), player.getName(), order, roe, args[4],
+                            args.length > 5 ? args[5] : "", members, f.leader().equals(player.getUniqueId()),
+                            m().soldier(f, player.getUniqueId()) != null && com.argutus.factions.logic.MilitaryMath.isOfficer(m().soldier(f, player.getUniqueId()).rank())));
+                } catch (IllegalArgumentException e) { m().msg(player, "&cUnknown order or ROE."); }
+            }
+            case "parties" -> {
+                if (f.military().parties().isEmpty()) { m().msg(player, "&7No war parties."); return; }
+                for (var p : f.military().parties()) m().msg(player, "&e" + p.order() + " &7-> &f" + p.target() + " &7ROE " + p.roe() + ", " + p.members().size() + " soldiers, ordered by " + p.issuerName() + " [" + p.status() + "]");
+            }
+            case "reports" -> {
+                if (f.military().reports().isEmpty()) { m().msg(player, "&7No after-action reports."); return; }
+                for (String r : f.military().reports()) m().msg(player, "&7AAR: &f" + r);
+            }
+            case "approach" -> {
+                if (args.length < 3) { m().msg(player, "&cUsage: /f military approach join|loyal|aside"); return; }
+                String c = switch (args[2].toLowerCase()) { case "join" -> "JOIN"; case "loyal" -> "LOYAL"; case "aside" -> "ASIDE"; default -> ""; };
+                if (c.isEmpty()) { m().msg(player, "&cChoices: join, loyal, aside."); return; }
+                err(player, rt.answerApproach(f, player.getUniqueId(), c));
+                if (f.military().approachChoices().getOrDefault(player.getUniqueId(), "").equals(c)) m().msg(player, "&5Answer recorded in secret.");
+            }
+            case "reserves" -> {
+                for (var s : f.military().soldiers().values()) if (s.status() == com.argutus.factions.model.Soldier.Status.RESERVE)
+                    m().msg(player, "&eReserve: &f" + FactionManager.nameOf(s.player()) + " &7(" + com.argutus.factions.logic.MilitaryMath.rankName(f.governmentId(), s.rank()) + ") - /f military recall in war");
+            }
+            default -> militaryInfo(player, f);
+        }
+    }
+    private void err(Player player, String error) { if (error != null) m().msg(player, "&c" + error); else m().msg(player, "&aDone."); }
+    private void militaryInfo(Player player, Faction f) {
+        var rt = m().militaryRuntime();
+        var s = m().soldier(f, player.getUniqueId());
+        m().msg(player, "&6=== Military - " + f.name() + " ===");
+        m().msg(player, "&ePrestige: &f" + f.military().prestige() + " (" + com.argutus.factions.logic.PrestigeMath.rating(f.military().prestige()) + ") &7| Standing: &f" + f.military().activeSoldiers() + "/" + com.argutus.factions.logic.MilitaryMath.standingCap(Math.max(1, f.memberCount()), f.governmentId()));
+        m().msg(player, "&ePayroll: &f" + (f.military().lastPayrollMet() ? "MET" : "&cUNMET") + " &7last total " + FactionManager.money(f.military().lastPayrollTotal()) + " - soldiers can see this on purpose.");
+        m().msg(player, "&eCrisis: &f" + f.military().crisisKind() + (f.military().crisisPath().isEmpty() ? "" : " &7- " + f.military().crisisPath()));
+        if (s == null) { m().msg(player, "&7You are not enlisted. /f military enlist"); return; }
+        double score = rt.score(f, s);
+        var next = com.argutus.factions.MilitaryRuntime.next(s.rank());
+        m().msg(player, "&eYou: &f" + com.argutus.factions.logic.MilitaryMath.rankName(f.governmentId(), s.rank()) + " &7[" + s.status() + "] score " + Math.round(score)
+                + (next == null ? " (top of ladder)" : " / " + Math.round(com.argutus.factions.logic.MilitaryMath.promotionThreshold(s.rank(), f.governmentId())) + " for " + next));
+        m().msg(player, "&7Service " + s.serviceDays() + "d | musters " + s.mustersAnswered() + "/" + s.mustersCalled() + " | battles " + s.battles() + " | defense " + s.defenseEvents() + " | training " + s.trainingCycles() + " | commendations " + s.commendations());
+        m().msg(player, "&7Arrears owed to you: &f" + FactionManager.money(s.arrears()) + (s.postingKind().isEmpty() ? "" : " &7| Posting: " + s.postingKind() + " " + s.postingTarget()));
+        if (s.promotionApprovalPending()) m().msg(player, "&ePromotion past Captain awaits the LEADER's approval (/f military approve).");
+        if (s.musterAlertPending()) m().msg(player, "&cMUSTER OPEN - rally " + f.military().rallyPoint() + " - /f military answer");
+        for (String claim : f.claims()) { int def = rt.expectedDefenders(f, claim); if (def > 0) m().msg(player, "&7Expected defenders at " + claim + ": &f" + def + " (real postings)"); }
+    }
+    private void mercenary(Player player) {
+        if (m().npcsHook().openMercenaryBoard(player)) return;
+        m().msg(player, "&7The mercenary board is unavailable - ArgutusNPCs (or its board) is not present on this server yet.");
+    }
+
     private boolean admin(CommandSender sender, String[] args) {
         if (!sender.hasPermission("argutusfactions.admin")) {
             sender.sendMessage("No permission.");
             return true;
         }
         if (args.length < 2) {
-            sender.sendMessage("/f admin reload|setgov <faction> <gov>|disband <faction>|bypass");
+            sender.sendMessage("/f admin reload|setgov <faction> <gov>|disband <faction>|bypass|military status|payroll|crisis <faction>");
             return true;
         }
         switch (args[1].toLowerCase()) {
@@ -2127,6 +2276,19 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("Players only.");
                 }
             }
+            case "military" -> {
+                if (args.length < 3) { sender.sendMessage("Usage: /f admin military status|payroll|crisis <faction>"); return true; }
+                Faction f = args.length > 3 ? m().byName(args[3]) : null;
+                if (args[2].equalsIgnoreCase("status")) {
+                    if (f == null) { sender.sendMessage("Faction not found."); return true; }
+                    sender.sendMessage(f.name() + ": soldiers " + f.military().activeSoldiers() + ", arrears " + f.military().totalArrears()
+                            + ", payroll " + (f.military().lastPayrollMet() ? "MET" : "UNMET") + ", prestige " + f.military().prestige() + ", crisis " + f.military().crisisKind());
+                } else if (args[2].equalsIgnoreCase("payroll")) {
+                    m().militaryRuntime().dailyCycle(); sender.sendMessage("Military daily cycle (payroll/promotions/levy) run for all factions.");
+                } else if (args[2].equalsIgnoreCase("crisis")) {
+                    m().militaryRuntime().evaluateCrises(); sender.sendMessage("Constitutional crisis evaluation run for all factions.");
+                } else sender.sendMessage("Usage: /f admin military status|payroll|crisis <faction>");
+            }
             default -> sender.sendMessage("Unknown admin command.");
         }
         return true;
@@ -2142,7 +2304,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                     "balance", "gov", "title", "chat", "ally", "truce", "neutral", "war", "peace", "vote",
                     "elect", "challenge", "crown", "doctrine", "coup", "revolt", "exile", "pardon", "spy",
                     "watch", "composition", "rite", "deputy", "board", "council", "secede", "civilwar",
-                    "overclaim", "joinwar", "settlement", "heir", "constitution", "admin")) {
+                    "overclaim", "joinwar", "settlement", "heir", "constitution", "policy", "military", "mercenary", "admin")) {
                 if (s.startsWith(args[0].toLowerCase())) {
                     out.add(s);
                 }
@@ -2168,6 +2330,27 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         } else if (args.length == 2 && args[0].equalsIgnoreCase("coup")) {
             for (String s : List.of("palace", "noconfidence", "sign", "stepdown", "vote", "refuse")) {
                 if (s.startsWith(args[1].toLowerCase())) {
+                    out.add(s);
+                }
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("military")) {
+            for (String s : List.of("enlist", "discharge", "recall", "answer", "train", "muster", "commend", "approve", "demote", "post", "unpost", "dispatch", "parties", "reports", "approach", "reserves")) {
+                if (s.startsWith(args[1].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("military") && args[1].equalsIgnoreCase("dispatch")) {
+            for (String s : List.of("DEFEND", "PATROL", "RAID", "ESCORT", "GARRISON_RELIEF")) if (s.startsWith(args[2].toUpperCase())) out.add(s);
+        } else if (args.length == 4 && args[0].equalsIgnoreCase("military") && args[1].equalsIgnoreCase("dispatch")) {
+            for (String s : List.of("WEAPONS_FREE", "SOLDIERS_ONLY", "CAPTURE_PREFERRED")) if (s.startsWith(args[3].toUpperCase())) out.add(s);
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("military") && args[1].equalsIgnoreCase("approach")) {
+            for (String s : List.of("join", "loyal", "aside")) if (s.startsWith(args[2].toLowerCase())) out.add(s);
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("policy")) {
+            if ("vampirewelcome".startsWith(args[1].toLowerCase())) {
+                out.add("vampirewelcome");
+            }
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("policy")
+                && args[1].equalsIgnoreCase("vampirewelcome")) {
+            for (String s : List.of("on", "off")) {
+                if (s.startsWith(args[2].toLowerCase())) {
                     out.add(s);
                 }
             }

@@ -1217,6 +1217,27 @@ PresenceMath (Phase 9): presenceBonus(leaderPresent,
 officersPresent, config) hard-capped; retreat threshold by
 doctrine; report completeness; attribution for dispatched parties.
 
+MERCENARIES (cross-reference — NPCs SPEC §29, Tyler 2026-11-27):
+everything in this addendum is the machinery mercenary bands are
+hired INTO. A band under a field-service contract forms war
+parties under the muster/dispatched-operations rules above,
+without exception: the hirer sets the ROE in the same GUI, the
+party travels and reports the same way, and COMMAND
+RESPONSIBILITY charges the hirer for the band's conduct exactly
+as for his own enlisted — renting swords does not launder
+orders. What mercenaries change is only the LEDGER's other
+columns: their wages are a contract payroll (NPCs §29.2, with
+the unpaid-void invariant — an unpaid band departs, and a
+muster built on it collapses honestly instead of fighting on
+credit), their strength counts against the mercenary caps
+(NPCs §29.3 — never the majority of a war host), and their
+casualties weigh less in Crown exhaustion (NPCs §29.7). Player
+members of a band (§29.6) fight under the band-service flag:
+their conduct in a band operation ledgers to the band under the
+EMPLOYER's command responsibility, not their own faction's.
+MercenaryMath lands with the same Phase 9 military runtime as
+PrestigeMath/MusterMath above.
+
 ---
 
 ## CONSTITUTIONS — implementation (v1.4.0, shipped 2026-11-27, both variants)
@@ -1366,3 +1387,497 @@ commands) IN ADDITION, not instead. Controller parity rides on the
 GUI side. Every release report carries an interface-parity line per
 plugin; an exception is named explicitly as parity debt with the
 release that closes it — silence is not a waiver.
+
+---
+
+## MILITARY — implementation (v1.5.0 / 1.5.0-hybrid1, Phase 9, shipped 2026-11-27, both variants)
+
+BUILD + TEST ONLY — staged jars at `staged-phase9/`, not deployed, not pushed.
+
+### Shipped
+- **Pure logic + tests:** `MusterMath` (party caps by commander rank, peacetime honor-guard cap, expected defenders from real postings, morale, ROE capture/civilian-harm tables, AAR completeness), `PresenceMath` (leader +8% / officer +4% / hard cap +12% — locked numbers, config `military.presence.*`; retreat thresholds by doctrine; straggler quality), `PrestigeMath` (score from wars won/lost, monuments, tier; rating bands; diplomacy-weight + migration-quality feeds), `CrisisMath` (crisis classification on ConstitutionMath coup classes), `EspionageAccess` (NONE/RESIDENT/WORKER/OFFICER from infiltrator depth). 20 new tests; 195/variant green.
+- **Enlistment runtime** (`MilitaryRuntime`, state in `model/Soldier` + `model/MilitaryState`, persisted in factions.yml): enlist/discharge/recall, 8-step ladder with `MilitaryMath.rankName` flavor, standing caps, wartime-desertion dishonor record, reserves at muster-out rank. **Seam choice (flagged):** Factions owns PLAYER enlistment + all ladder/pay/promotion MATH; citizen soldiers stay NPCs-tracked per spec — `hook/MilitaryHook` exposes ladder data, thresholds, citizen auto-promotion ceiling (Sergeant), pay and standing caps for NPCs to consume. ONE source of truth for the math.
+- **Promotion:** `promotionScore` wired on the daily cycle (service days accrue daily; musters/battles/defense/training/commendations feed the record); auto-promotion at thresholds; player promotion past Captain parks as leader-approval-pending (leader approves via GUI + `/f military approve`); demotion-for-cause records the cause; leader commendations capped per day (config). Technocracy officer steps skill-gated via SkillsHook (graceful: no Core = no officer promotion past the gate).
+- **Payroll:** daily treasury line via `MilitaryMath.dailyPay` with all government rules — Junta/Fascist/Warband ×1.3 + ×0.8 thresholds (in MilitaryMath), Republic rotation terms + pension credit on muster-out, Collective compressed ladder, Monarchy Royal Guard (Commander+ at capital claim, ×1.25), Theocracy faith-gated enlistment (FaithHook when present, else members), Feudal levy quota per claims + unmet-levy surcharge, Anarchist muster-day pay only + reputation titles. **Arrears** accumulate per soldier and feed PoliticsEngine coup thresholds (up to −15 points by arrears pressure) — the §25.9 input is wired.
+- **Postings/musters:** garrison (claim) + patrol (route) postings; expected-defenders in the war GUI computed from REAL postings; muster alerts on war declaration (both sides) and leader/officer muster calls, delivered in-GUI + at login, answering tracked.
+- **Order layer:** war-party records + dispatch orders (DEFEND/PATROL/RAID/ESCORT/GARRISON_RELIEF) with dispatch-time ROE and issuer attribution into FactionEvents + GAZETTE lines; after-action report records viewable in /f. **Split (flagged):** physical citizen-party movement is NPCs-entity-side — parties/orders/AAR filing are exposed via `MilitaryHook.activeParties/fileAfterActionReport`; Factions spawns no NPC entities.
+- **War goals:** `/f war <faction> goal <TRIBUTE|EXPLOITATION|TOLL|STOCKPILE|ACKNOWLEDGMENT|MONUMENT|FLAG> <detail>` — LIMITED wars, goals + named target persisted on WarData, per-goal CB line recorded at declaration. Prestige shown in `/f info` and `/f military`; diplomacy/migration feeds exposed on MilitaryHook.
+- **Coup participation:** when a plot's threshold is checked, enlisted receive THE APPROACH (GUI prompt + login notice, no standing menu); JOIN/LOYAL/ASIDE choices secret until resolution; at resolution `MilitaryMath.coupWeight` vs `regimeWeight` computed from the choices and ledgered (GAZETTE + FactionEvents); LOYAL reporters disclosed to the leader only after resolution. Graduation rides existing succession/coup machinery (a General plotter who wins takes leadership via the normal coup path).
+- **Constitutional crisis runtime:** hourly `CrisisMath.evaluate` over succession-dispute, arrears pressure, instability/incite grievance and interim state → per-faction crisis state with named resolution paths, FactionEvents + GAZETTE lines, login notice.
+- **Mercenary board door:** /f Military + War panels and `/f mercenary` open the board via `hook/NpcsHook` reflection when ArgutusNPCs exposes it; graceful "board unavailable" otherwise. Board itself is NPCs-owned.
+- **Espionage seam:** `FactionManager.espionageAccessLevel(actor, target)` + `ArgutusFactions.espionageAccessLevel(...)` + MilitaryHook — best access level from live infiltrator depth (member=RESIDENT, reporting=WORKER, officer-ranked host member=OFFICER). /f spy runtime untouched.
+- **Director NEVER additions enforced by absence:** no Director-callable enlist/discharge/promote-player or coup-participation API exists; `EspionageAccessTest.directorLimitsAreStructural` pins the MilitaryMath ceilings.
+- **Interface parity:** every military function ships in the /f GUI (Military + War Orders + Coup Approach panels) AND as `/f military ...` text commands with tab completion; console surface `/f admin military status|payroll|crisis <faction>`.
+
+### Named remainders
+- Citizen-soldier postings are NPCs-side records: expected-defenders counts PLAYER postings only until the NPCs wave adds its citizen counts through the hook.
+- Prestige faith/ideology standing inputs read 0 until ArgutusFaith exposes a standing value; wars-won/lost counters increment only via future settlement hooks (monuments via MilitaryHook data when NPCs/Core report them).
+- Crisis "leader violated constitution" input: no violation ledger exists in Faction data yet, so CONSTITUTIONAL crises fire from the other inputs; the classifier supports the flag the day a ledger lands.
+- Coup approach weight is ledgered at resolution and arrears shift thresholds, but the pre-existing signature-threshold coup flow is not replaced by a weight-only resolution (deliberate: existing tested flow stays authoritative).
+- Battle/defense event counters on Soldier records are written by the daily/training/muster paths; live PvP-kill battle credit awaits the NPCs/combat wave hook.
+
+---
+
+## ADDENDUM 2026-11-27 — Faction Traditions (Phase 10 expansion wave, DESIGN — approved by Tyler 2026-11-27, not yet built)
+
+A faction is its government plus its racial mix — and until now that
+was the whole identity. Two Fascist factions with the same composition
+played the same game. **Traditions** are the third identity layer:
+a small number of permanent, identity-defining traits a faction
+**is**, chosen rarely and earned mostly — "Seafaring", "Horse Lords",
+"Night Worship". Where DOCTRINES (Flavor layer, above) are a small
+economic +/− pair a leader can swap for 250 on a 7-day cooldown,
+traditions are the opposite pole: slow, gated, deed-bound, and
+replaced at real political cost. Doctrines are policy. Traditions
+are character.
+
+**The one rule that shapes everything below:** a tradition is never
+a bonus silo. Every tradition effect is stated as a modifier on a
+NAMED mechanic that already exists — ShipMath's bill, TransportMath's
+danger term, the ModifierStack pipeline, the altar radius, Crown's
+liberty-desire input. If a proposed tradition cannot name the
+existing number it bends, it does not ship.
+
+### Slots — few, and they grow with the faction
+
+- **Founding: 1 slot**, filled at creation (see Acquisition).
+- **Town tier: +1 slot** (2 total). **City tier: +1 slot** (3 total).
+  Tier reads the NPCs population ladder (NPCs SPEC §16.3,
+  `PopulationTiers`: Hamlet 5 / Town 10 / City 20 citizens) — the
+  same ladder that already gates desks, claim allowance and NPC
+  companies, so a tradition slot is one more reason to want citizens.
+- **Pure-player factions are not punished for having no citizens:**
+  slot unlocks read `max(citizen tier, member-count tier)` — the
+  member headcount is run through the same 5/10/20 thresholds. A
+  12-player faction with zero citizens holds 2 slots. (Design
+  default; Open Question 2.)
+- **A possible 4th "legacy" slot** — earned by a defining feat
+  (win a declared war, raise a cathedral-tier temple, reach the top
+  PrestigeMath band) — is specced as config-gated OFF
+  (`traditions.legacy-slot-enabled: false`) pending Tyler's call
+  (Open Question 1). The shipped default is **3, hard**.
+- Slots are ceilings, not entitlements: an unfilled slot is just a
+  faction that hasn't become anything else yet. Losing a tier
+  (citizens die, members leave) does NOT strip a held tradition —
+  identity doesn't evaporate on a bad week — but no NEW slot opens
+  until the tier is regained. (Mirrors §16.3's "a tier you cannot
+  feed is a tier you lose" for unlocks; held traditions are stickier
+  than desks because they are identity, not furniture.)
+
+### Acquisition — picked once, earned ever after
+
+**Founding pick (slot 1 only).** At faction creation, after the
+government pick in the informed pick menu, the founder picks ONE
+tradition from those whose GATE the founding faction already meets
+(government, composition, state faith — gates below). A tradition
+whose gate is a DEED (Seafaring, Road Wardens, Master Masons…) can
+never be a founding pick: a faction founded this morning has not
+run a port for thirty days, whatever its founder clicks. The pick
+menu shows the deed-locked traditions greyed with their conditions
+— the menu teaches the game, same as the government menu.
+
+**Earned traditions (every slot after the first, and any tradition
+with a deed gate).** Each earned tradition has a DEED: a faction-
+level condition tracked on the daily cycle from ledgers that
+already exist — port operation days and commissioned ships (NPCs
+§28.6), completed caravan journeys (NPCs §24.5 / TransportMath),
+road-network length held (NPCs §20), template buildings completed
+(NPCs §19), espionage missions resolved (Factions Espionage /
+NPCs §25.11), days fed without a hunger strike (NPCs §16). When
+the deed completes, the tradition becomes AVAILABLE; the faction
+takes it into a free slot through its government's decision rule
+(below). Availability is announced in faction chat + the /f
+Traditions panel: "Your faction has become Seafaring. Take it, or
+let it pass." An available tradition not taken within 90 days
+(config) lapses back to progress — deeds describe what a faction
+IS, and a faction that stopped sailing is no longer Seafaring.
+
+**Zero-build guarantee, applied:** deed progress binds the FACTION,
+never the leader's hands. Progress accrues from citizens working,
+ships sailing, caravans arriving, soldiers mustering — the daily-
+cycle activity of the whole faction. A leader who never places a
+block and rarely logs in still earns Seafaring if his faction's
+port runs (his succession clock is a separate, existing problem).
+No tradition deed may require a named player to personally perform
+an action; if a deed can't be counted from faction-level ledgers,
+it is redesigned until it can.
+
+**Decision rules — who says yes.** Taking or replacing a tradition
+uses the faction's government decision pattern, mirroring
+`ConstitutionMath.amendmentRule` (a new pure function,
+`TraditionMath.decisionRule(government)`, same shape, separately
+tested): LEADER_DECREE (Fascist) / CROWN_DECREE (Monarchy) — leader
+decides; SUPERMAJORITY vote (Republic, Collective) via the existing
+Vote machinery (new `Vote.Type.TRADITION`); council/board/score
+rules for Junta / Oligarchy / Technocracy as per their amendment
+rows; TENET_BOUND (Theocracy — the state faith's tenets gate which
+traditions may be taken at all, see matrix); OATH_RENEGOTIATION
+(Feudal — taking a tradition is an oath-term, ledgered as such);
+CUSTOM (Warband — the leader announces it at muster; flavor, same
+effect); NONE (Anarchist — consensus vote, because nothing binds
+but agreement is still recorded).
+
+### Replacement — rare, costly, and it can shake the state
+
+- One tradition at a time; treasury cost 500 (config
+  `traditions.replace-cost`); per-slot cooldown 30 days (config).
+  The founding tradition may be replaced like any other — no slot
+  is sacred — but see the crisis rule.
+- **Identity crisis trigger:** replacing a tradition that is the
+  faction's FOUNDING tradition, or one held ≥ 90 days (config),
+  files a grievance input into the Phase 9 crisis runtime
+  (`CrisisMath.evaluate`, Factions Military implementation): the
+  hourly evaluation may classify an IDENTITY crisis alongside the
+  existing succession/arrears/instability inputs, with the named
+  resolution paths that system already has. A young tradition
+  swapped early is a policy change; a founding tradition repudiated
+  is a people asking who they are now, and the politics engine
+  gets a say.
+- **What replacement does NOT do:** it never writes to Crown
+  legitimacy. Crown's rule is absolute — no API path adds or
+  removes legitimacy outside its event ledger (Crown SPEC §C4,
+  tested invariant) — so a tradition change is a Factions-internal
+  event (FactionEvents line + GAZETTE line + CrisisMath input),
+  and Crown reads nothing from this system. If Tyler wants a
+  legitimacy cost for repudiating a founding tradition, it must
+  enter through Crown's own ledger as a Crown event type
+  (Open Question 4).
+
+### The traditions — 16
+
+Each entry: **Gate** (founding eligibility / deed), **Effect**
+(modifiers on named mechanics only), flavor line in quotes.
+All numbers are config DESIGN DEFAULTS under `traditions.*`,
+awaiting Tyler and the closing balance audit.
+
+**1. Seafaring** — *Gate:* deed-locked. Operate a PORT with ≥1
+commissioned ship on a SHIP-mode route for 30 cumulative days
+(NPCs §28.6, ShipMath / TransportMath Mode SHIP).
+*Effect:* ship commission bills ×0.85 (`ShipMath.bill`); SHIP-mode
+caravan danger ×0.8 (TransportMath danger term — today 0.5× base
+for ships); port fee income +10% (treasury collection pool,
+capped — see Stacking). *"The tide is a road, and we run coaches."*
+
+**2. Horse Lords** — *Gate:* deed-locked. Complete 25 caravan
+journeys on ROAD-mode routes (NPCs §24.5, TransportMath Mode ROAD).
+*Effect:* ROAD-mode caravan travel time ×0.85 (TransportMath speed
+term); dispatched-party road travel ×0.85 (Phase 9 dispatched
+operations move per transport rules — the muster addendum's travel
+term). *"We do not walk to war. We arrive."*
+
+**3. Master Smiths** — *Gate:* founding-eligible if the faction
+hosts a company whose industry identity is smithing (Companies §5);
+otherwise earned when citizens have held smithing-industry jobs
+for 30 cumulative days (NPCs §18 / §16.5 labor pool).
+*Effect:* equipment-from-stocks cost for musters −20%
+(`MilitaryMath` equipment line — the treasury weight the warlord
+path already charges); smithing-industry companies in faction land
++10% output (Companies industry production). *"Other factions buy
+swords. Ours remember making them."*
+
+**4. Night Worship** — *Gate:* the state faith is an Undeath faith,
+OR vampire EFFECTIVE-race share ≥ 25% of composition — read through
+Subrace Unity's one shared function (`RacesHook.getEffectiveRace`):
+a vampire of any base race counts as Vampire here, so a Cursed
+Treant counts toward this gate. Founding-eligible if the gate is
+already met at creation.
+*Effect:* state-faith temple conversion radius ×1.25 (ArgutusFaith
+temple-presence mechanic, Faith SPEC §temple presence); the Vampire
+homeland-synergy row (sunlight damage halved in own land, Racial
+Composition above) also applies to vampire members standing in
+ALLIED factions' land — the shaded homeland extends to friends.
+*"What the sun forbids, the night provides."*
+
+**5. Steppe Riders** — *Gate:* deed-locked; government Warband,
+Junta or Fascist only. Win 5 dispatched RAID operations (Phase 9
+dispatched operations, RAID order type).
+*Effect:* cross-country (off-road) dispatched-party travel ×0.8
+(transport cross-country term); RESOURCE war-goal score from held
+sites +10% (Muster/War Goals addendum — war score input, not a
+damage number). *"Home is wherever the herd stopped last night."*
+
+**6. Rooted Groves** — *Gate:* Treant BASE-race share ≥ 25% of
+composition. This gate deliberately reads the base-race field, NOT
+the effective race: a Cursed Treant is Vampire to the composition
+function and does NOT count here (he counts toward Night Worship
+instead — one person, two inheritances, each system reads its own;
+the asymmetry is designed, Open Question 5). Founding-eligible.
+*Effect:* Verdant Presence radius +4 in own land (extends the
+Treant homeland-synergy row: 8 → 12 by synergy, → 16 with this
+tradition); crop yield in own land +5% (yield pool, capped).
+*"We were here before the roads. We will be here after them."*
+
+**7. Counting Houses** — *Gate:* founding-eligible for Merchant
+Oligarchy; otherwise earned by hosting 2+ companies (any industry)
+for 30 cumulative days (Companies §1 / §18 tenancy records).
+*Effect:* AuctionHouse fees −3 points for members in faction land
+(the citizenship-baseline fee pool); contract posting fees −25%
+(Companies §6 contract lifecycle). *"Every coin in the world
+passes a desk eventually. We own desks."*
+
+**8. Iron Discipline** — *Gate:* government Junta or Fascist only;
+founding-eligible.
+*Effect:* arrears pressure input to coup thresholds halved
+(`MilitaryMath` arrears feed into PoliticsEngine — the tradition
+modifies the INPUT, thresholds themselves untouched); garrison
+expected-defenders ×1.1 (`MusterMath` expected defenders from real
+postings — postings unchanged, the same soldiers simply count for
+more because they hold formation). *"Pay them late and they still
+stand. That is the whole secret."*
+
+**9. Sacred Architecture** — *Gate:* founding-eligible for
+Theocracy; otherwise earned by raising a temple-tier or cathedral-
+tier temple of the state faith (ArgutusFaith temple tiers, town-
+planner building set).
+*Effect:* temple/cathedral material bills ×0.8 (Faith temple
+construction via `BuildMaterials` bills); altar buff radius +25%
+of base (Factions altar system; order rule vs Holy Homeland in
+Stacking, below). *"Stone remembers what sermons forget."*
+
+**10. Road Wardens** — *Gate:* deed-locked. Hold ≥ 40 chunks of
+road network (NPCs §20, `RoadPlanner`) for 30 consecutive days.
+*Effect:* toll income from own-road toll posts +15% (NPCs §24.6
+tolls — treasury collection pool, capped); road maintenance cost
+−20% (RoadPlanner maintenance term). Expressly does NOT enable
+player road speed — NPCs Open Question Q13 stays Tyler's to
+answer; this tradition touches caravans, tolls and upkeep only.
+*"A road is a promise. We collect on promises."*
+
+**11. Bountiful Harvest** — *Gate:* deed-locked. 30 consecutive
+days with zero citizen hunger strikes and a food stockpile ≥ the
+faction's 7-day draw (NPCs §16 money loop / food stores).
+*Effect:* citizen food draw ×0.9 (a named input of the NPCs
+ModifierStack pipeline, §17.1); plague outbreak roll modifier
+−25% (NPCs health & plague system — fed people resist).
+*"Nobody marches on an empty stomach. Ours never march."*
+
+**12. Archivists** — *Gate:* founding-eligible for Technocracy;
+otherwise earned by operating a SCHOOL (NPCs education system,
+TEACHER desk) for 30 cumulative days.
+*Effect:* citizen education leveling speed +15% (NPCs education —
+the same education term that scales dispatched-party field
+commanders); member Skill XP +5% in own land (XP pool, under the
+global +50% cap). *"We write it down. That is why we win later."*
+
+**13. Oathbound** — *Gate:* government Monarchy or Feudal Pact
+only; founding-eligible.
+*Effect:* liberty desire of this faction's Crown subjects −10
+points (Crown's subject liberty-desire model — a modifier on the
+input, subjects still compute their own desire); subject tribute
+compliance +10% (Crown subject tribute term). *"An oath is a wall
+you carry with you."*
+
+**14. Shadow Brokers** — *Gate:* deed-locked. Resolve 10 successful
+espionage missions (Factions Espionage & Subterfuge / NPCs §25.11
+mission ledger).
+*Effect:* espionage action success +5 points (Factions espionage
+table; total espionage modifiers respect the existing caps —
+espionage defence across all sources already caps at +40, and the
+attack side takes the matching config cap, see Stacking); planted-
+agent upkeep −25% (espionage cost line). *"Every court has two
+governments. We are the other one."*
+
+**15. Master Masons** — *Gate:* deed-locked. Complete 10 template
+buildings through the town planner (NPCs §19, TownPlanner
+completion records).
+*Effect:* all template-building material bills ×0.9
+(`BuildMaterials` bills — real materials from storage, still never
+spawned); planner construction duration ×0.85 (TownPlanner project
+term). *"Any fool can stack stone. We leave cathedrals."*
+
+**16. Hall of the Dead** — *Gate:* deed-locked. A memorial wall
+(NPCs §24.9 veterans & memorial wall) bearing ≥ 10 names.
+*Effect:* veteran training aura strength +25% (the §24.9 aura as
+carried in ModifierStack); citizen strike-speed ×0.9
+(ModifierStack strike-speed input — inside the pipeline's
+[0.25, 2.0] clamp, which still closes last). *"The dead hold the
+walls the living sleep behind."*
+
+### Gating matrix — summary
+
+| Tradition | Founding pick? | Government gate | Race / faith gate | Deed |
+|---|---|---|---|---|
+| Seafaring | No — deed only | — | — | Port + ship route, 30 days |
+| Horse Lords | No — deed only | — | — | 25 ROAD caravan journeys |
+| Master Smiths | If smithing company hosted | — | — | Smithing jobs held 30 days |
+| Night Worship | If gate met | — | Undeath state faith OR vampire effective share ≥ 25% | — |
+| Steppe Riders | No — deed only | Warband / Junta / Fascist | — | Win 5 dispatched raids |
+| Rooted Groves | If gate met | — | Treant base-race share ≥ 25% | — |
+| Counting Houses | Oligarchy only | Merchant Oligarchy | — | Host 2+ companies 30 days (non-Oligarchy) |
+| Iron Discipline | Yes | Junta / Fascist | — | — |
+| Sacred Architecture | Theocracy only | — | State faith (temple deed for others) | Raise temple-tier+ temple |
+| Road Wardens | No — deed only | — | — | 40 road chunks held 30 days |
+| Bountiful Harvest | No — deed only | — | — | 30 days fed, zero hunger strikes |
+| Archivists | Technocracy only | Technocracy | — | Operate a SCHOOL 30 days |
+| Oathbound | Yes | Monarchy / Feudal Pact | — | — |
+| Shadow Brokers | No — deed only | — | — | 10 successful espionage missions |
+| Master Masons | No — deed only | — | — | 10 template buildings completed |
+| Hall of the Dead | No — deed only | — | — | Memorial wall with 10+ names |
+
+Government × tradition hard blocks beyond the table: a Theocracy
+under TENET_BOUND may be barred by its state faith's tenets from
+specific traditions (Faith tenet check at take-time — e.g. a faith
+that abhors undeath bars Night Worship regardless of vampire
+share); a Cursed Theocracy (variant, above) reads its gates through
+the cursed rule set, as it does everything else. Anarchist factions
+take traditions by consensus vote and hold them identically —
+identity without a state to hold it is still identity (Open
+Question 7).
+
+### Stacking discipline — the rule the audit will test
+
+Traditions were designed against the stack, not in ignorance of it.
+There are exactly THREE bonus channels in the stack, and traditions
+live in two of them, under the caps that already close those
+channels:
+
+1. **The Factions additive pools (player-facing economy/combat).**
+   Race + government + doctrine already stack ADDITIVELY, never
+   multiplicatively, under the global caps (Flavor layer, balance
+   patch #2): **XP gain +50%, PvP damage +15%, defence −25% taken,
+   treasury collection +15%, espionage defence +40 total.**
+   Traditions feed THE SAME pools as a fourth additive source —
+   Seafaring's port income and Road Wardens' tolls land in the
+   treasury-collection pool, Archivists' XP lands in the XP pool,
+   Shadow Brokers respects the espionage caps. No tradition creates
+   a new pool, and no tradition effect is multiplicative into these
+   pools, ever.
+2. **The NPCs ModifierStack pipeline (§17.1).** Citizen numbers
+   resolve base → trait → race tag (zero, by law) → government →
+   doctrine → **tradition** → company → hard caps. The tradition
+   layer slots between doctrine and company, and the pipeline's
+   own hard caps still close the stack: worker rate ≤ 50% of a
+   player (RateMath ceiling), strike-speed product clamped to
+   [0.25, 2.0]. Bountiful Harvest's food draw and Hall of the
+   Dead's strike-speed and veteran aura enter HERE and nowhere
+   else.
+3. **The household standing channels (NPCs §28) — traditions never
+   touch these.** Channel 1 (bloodline: fixed kin 0.15 / heir 0.25,
+   equal for every member forever, no compounding) and Channel 2
+   (office/title benefits, live only while the title is held) are
+   standing and loyalty, not economy or combat. No tradition reads
+   or writes either channel; no bloodline or title modifies a
+   tradition pool. The channels are audited separately precisely
+   because they cannot leak into each other.
+
+**Per-pool tradition sub-cap:** traditions together may contribute
+at most **+10 points** to any single capped pool (config
+`traditions.pool-subcap`) — doctrines stay the bigger lever,
+traditions differentiate. `/f info` shows tradition contributions
+and cap hits exactly as it already shows doctrine cap hits, so
+nobody wastes a slot on a capped stat.
+
+**Radius and duration modifiers are not pool stats** (altar radius,
+temple conversion radius, Verdant Presence radius, travel-time
+multipliers, material-bill multipliers): they stack by a fixed
+order — composition synergy first, then tradition, then
+government×composition named synergies — and total radius
+multiplication from all sources caps at ×3 (config). Worked case:
+a Theocracy Ethnostate with Sacred Architecture gets altar radius
+×2 (Holy Homeland) then +25% of base (Sacred Architecture) =
+×2.25, under the ×3 cap. Bill/duration multipliers from traditions
+never compound with each other because no two traditions modify
+the same bill (checked in the list above — Master Masons owns
+template bills, Sacred Architecture owns temple bills, Seafaring
+owns ship bills).
+
+### NPC factions and the Director
+
+- **Personas pick coherently.** NPC faction founding (NPCs §25)
+  draws traditions from the same gates, evaluated against the
+  faction's actual government, race mix, state faith and geography:
+  a coastal Merfolk-majority persona faction founds with Seafaring
+  available only if it meets the deed — it can't, on day one — so
+  personas found with gate-met traditions (a Treant-grove faction
+  takes Rooted Groves; a Junta takes Iron Discipline) and EARN the
+  deed-locked ones through the same trackers as players, at the
+  Phase 9 handicap cadence (deed progress accrues under the same
+  handicap block as everything else NPC factions do). Persona
+  policy profiles (NPCs §25, leader personas) weight which
+  available tradition an NPC faction takes first — a MISER doesn't
+  rush Counting Houses' replacement fees, a zealot persona takes
+  its faith tradition before its economic one. Coherence is the
+  requirement: the persona system already exists to make NPC
+  factions behave like somebody; traditions are one more thing
+  they behave like somebody ABOUT.
+- **The Director NEVER touches traditions.** Extending the Director
+  NEVER list (NPCs §25.7 and the Military addendum's additions):
+  at NO mandate — OFF, ADVISOR, STEWARD, VICEROY — may the Director
+  pick, take, replace, or drop a tradition for any faction, player
+  or NPC-run (NPC factions' traditions are persona decisions, made
+  by the persona layer, not the Director's management cycle). One
+  exception, proposals only: an **ADVISOR**-mandate Director may
+  PROPOSE a tradition in its daily briefing ("the port has run 30
+  days — the faction has become Seafaring; take it?") with the
+  leader's one-click approval executing the take through the
+  normal decision rule — mirroring ADVISOR's proposals-only
+  definition exactly. STEWARD and VICEROY gain nothing here:
+  identity is above the Director's pay grade at every mandate,
+  and there is no config that relaxes this (hard limit, stated
+  like the rest of the NEVER list).
+
+### Data, config, surfaces
+
+- **Persistence (factions.yml, per faction):** `traditions:
+  [{id, slot, acquired-via (FOUNDING|DEED), acquired-at}]`,
+  `tradition-progress: {deed-id: count}` (daily-cycle counters fed
+  from the existing ledgers named in each deed),
+  `tradition-available: [ids]` (deed complete, awaiting decision),
+  `tradition-cooldown-until` per slot. Pure logic in
+  `TraditionMath` (slot count, gate evaluation, deed thresholds,
+  decision rules, pool routing + sub-cap) with unit tests, house
+  pattern.
+- **Config block `traditions.*`:** slot tier thresholds (reuse of
+  §16.3 values by reference, not duplication), deed thresholds as
+  listed, replace-cost 500, replace cooldown 30d, availability
+  lapse 90d, identity-crisis held-days 90, pool-subcap 10, radius
+  cap ×3, legacy-slot-enabled false. **Every number is a DESIGN
+  DEFAULT awaiting Tyler / the closing balance audit.**
+- **Interface Law:** the /f hub gains a **Traditions panel** —
+  held traditions with flavor + live effect lines, progress bars
+  toward every earnable tradition (progress is the faction's own;
+  see Open Question 6 for others'), available traditions awaiting
+  decision with the government's decision-rule prompt, and the
+  replacement flow with its cost and crisis warning shown BEFORE
+  confirm. The founding flow's informed pick menu gains the
+  tradition step. **Text parity:** `/f tradition list | info
+  <id> | progress | take <id> | replace <slot> <id>` with full
+  tab completion; **admin/RCON in addition:** `/f admin tradition
+  status | grant | revoke <faction> …`. Controller parity rides
+  the GUI side, as everywhere.
+
+### OPEN QUESTIONS for Tyler
+
+1. **Slot count:** 3 by tier as specced, or open the 4th "legacy"
+   slot (config-gated OFF above) for a defining feat — and if so,
+   which feat list?
+2. **Pure-player factions:** slot unlocks read `max(citizen tier,
+   member-count tier)` so a citizen-less player faction isn't
+   stuck at 1 slot. Right call, or should traditions deliberately
+   require citizens past the founding slot?
+3. **Founding pick breadth:** the founding pick may take any
+   tradition whose GATE is met at creation (Iron Discipline for a
+   founding Junta, Night Worship for a founding vampire faction).
+   Should the marquee gated traditions also carry a minimum
+   faction age, or is meeting the gate at founding enough?
+4. **Legitimacy and repudiation:** replacing a founding tradition
+   triggers the Factions crisis runtime only (specced). Should it
+   ALSO enter Crown's event ledger as a Crown-side event (the
+   only lawful way legitimacy could ever feel it)?
+5. **The designed asymmetry:** Rooted Groves reads BASE-race
+   Treant share (Cursed Treants don't count — they're Vampire to
+   the composition function), while Night Worship reads EFFECTIVE
+   vampire share (they do). One person, counted by two systems
+   two ways. Confirm that's the intent.
+6. **Visibility:** held traditions are public (shown to anyone in
+   `/f info` — identity worn openly, like heraldry); deed PROGRESS
+   toward earning is private to the faction. Confirm, or should
+   held traditions be espionage-gated knowledge?
+7. **Anarchist factions:** specced as mechanically identical
+   (consensus vote to take/replace, same effects). Any special
+   casing wanted, or is "the association just IS its traditions"
+   the right flavor?
+8. **Deed thresholds under the handicap block:** NPC factions
+   accrue deed progress at the Phase 9 handicapped cadence as
+   specced — meaning an NPC faction earns Seafaring meaningfully
+   slower than a player faction running the same port. Intended?

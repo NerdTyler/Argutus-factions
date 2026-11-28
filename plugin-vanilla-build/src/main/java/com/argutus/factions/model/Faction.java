@@ -60,6 +60,7 @@ public final class Faction {
     private double compositionShare;
     private int compositionDistinctRaces;
     private boolean watchEnabled;
+    private boolean vampireWelcome;
     private long sabotageUntil;
     private long decapitatedUntil;
     private long decapitateImmuneUntil;
@@ -100,6 +101,7 @@ public final class Faction {
     /** Succession ledger: "atMillis|oldLeaderUuid|newLeaderUuid|rule" entries, oldest first. */
     private final java.util.List<String> successionHistory = new ArrayList<>();
     private com.argutus.factions.model.Constitution constitution;
+    private final MilitaryState military = new MilitaryState();
 
     public Faction(UUID id, String name, String governmentId, String title, UUID leader, long createdAt) {
         this.id = id;
@@ -201,6 +203,8 @@ public final class Faction {
     public void setCompositionDistinctRaces(int v) { this.compositionDistinctRaces = v; }
     public boolean watchEnabled() { return watchEnabled; }
     public void setWatchEnabled(boolean v) { this.watchEnabled = v; }
+    public boolean vampireWelcome() { return vampireWelcome; }
+    public void setVampireWelcome(boolean v) { this.vampireWelcome = v; }
     public long sabotageUntil() { return sabotageUntil; }
     public void setSabotageUntil(long v) { this.sabotageUntil = v; }
     public long decapitatedUntil() { return decapitatedUntil; }
@@ -280,6 +284,7 @@ public final class Faction {
     }
     public double interimSpendOn(String day) { return day.equals(this.interimSpendDay) ? this.interimSpendToday : 0.0; }
     public java.util.List<String> successionHistory() { return successionHistory; }
+    public MilitaryState military() { return military; }
     public com.argutus.factions.model.Constitution constitution() { return constitution; }
     public void setConstitution(com.argutus.factions.model.Constitution v) { this.constitution = v; }
 

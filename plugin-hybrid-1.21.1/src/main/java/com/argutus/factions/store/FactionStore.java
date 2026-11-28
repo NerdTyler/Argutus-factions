@@ -60,6 +60,7 @@ public final class FactionStore {
             yaml.set(base + "president-term-end", f.presidentTermEnd());
             yaml.set(base + "president-spend-day", f.presidentSpendDay());
             yaml.set(base + "president-spend-today", f.presidentSpendToday());
+            saveMilitary(yaml, base + "military.", f);
             yaml.set(base + "luck-until", f.luckUntil());
             // v1.4.0: succession + constitution.
             yaml.set(base + "last-leader-activity", f.lastLeaderActivity());
@@ -81,6 +82,7 @@ public final class FactionStore {
             yaml.set(base + "composition-share", f.compositionShare());
             yaml.set(base + "composition-distinct", f.compositionDistinctRaces());
             yaml.set(base + "watch-enabled", f.watchEnabled());
+            yaml.set(base + "vampire-welcome", f.vampireWelcome());
             yaml.set(base + "sabotage-until", f.sabotageUntil());
             yaml.set(base + "decapitated-until", f.decapitatedUntil());
             yaml.set(base + "decapitate-immune-until", f.decapitateImmuneUntil());
@@ -154,6 +156,8 @@ public final class FactionStore {
             yaml.set("wars." + e.getKey() + ".score-b", e.getValue().scoreB);
             yaml.set("wars." + e.getKey() + ".applied-terms", e.getValue().appliedTerms);
             yaml.set("wars." + e.getKey() + ".ended-at", e.getValue().endedAt);
+            yaml.set("wars." + e.getKey() + ".goals", e.getValue().goals);
+            yaml.set("wars." + e.getKey() + ".goal-detail", e.getValue().goalDetail);
         }
 
         int vi = 0;
@@ -333,6 +337,83 @@ public final class FactionStore {
         return c;
     }
 
+    private void saveMilitary(YamlConfiguration yaml, String base, Faction f) {
+        var ms = f.military();
+        yaml.set(base + "approach-active", ms.approachActive());
+        yaml.set(base + "approach-coup", ms.approachCoupId() == null ? null : ms.approachCoupId().toString());
+        for (var e : ms.approachChoices().entrySet()) yaml.set(base + "approach." + e.getKey(), e.getValue());
+        yaml.set(base + "crisis-kind", ms.crisisKind()); yaml.set(base + "crisis-path", ms.crisisPath()); yaml.set(base + "crisis-since", ms.crisisSince());
+        yaml.set(base + "prestige", ms.prestige()); yaml.set(base + "wars-won", ms.warsWon()); yaml.set(base + "wars-lost", ms.warsLost());
+        yaml.set(base + "monuments", ms.monuments()); yaml.set(base + "humiliated", ms.humiliated());
+        yaml.set(base + "commend-day", ms.commendDay()); yaml.set(base + "commendations-today", ms.commendationsToday());
+        yaml.set(base + "last-payroll-total", ms.lastPayrollTotal()); yaml.set(base + "last-payroll-met", ms.lastPayrollMet());
+        yaml.set(base + "last-muster-at", ms.lastMusterAt()); yaml.set(base + "rally-point", ms.rallyPoint());
+        yaml.set(base + "reports", new ArrayList<>(ms.reports()));
+        for (var e : ms.soldiers().entrySet()) {
+            String b = base + "soldiers." + e.getKey() + "."; var s = e.getValue();
+            yaml.set(b + "rank", s.rank().name()); yaml.set(b + "status", s.status().name()); yaml.set(b + "enlisted-at", s.enlistedAt());
+            yaml.set(b + "service-days", s.serviceDays()); yaml.set(b + "musters-answered", s.mustersAnswered()); yaml.set(b + "musters-called", s.mustersCalled());
+            yaml.set(b + "battles", s.battles()); yaml.set(b + "defense-events", s.defenseEvents()); yaml.set(b + "training", s.trainingCycles());
+            yaml.set(b + "commendations", s.commendations()); yaml.set(b + "arrears", s.arrears()); yaml.set(b + "arrears-days", s.arrearsDays());
+            yaml.set(b + "posting-kind", s.postingKind()); yaml.set(b + "posting-target", s.postingTarget()); yaml.set(b + "royal-guard", s.royalGuard());
+            yaml.set(b + "pension", s.pensionCredited()); yaml.set(b + "demotion-cause", s.lastDemotionCause());
+            yaml.set(b + "approval-pending", s.promotionApprovalPending()); yaml.set(b + "muster-pending", s.musterAlertPending()); yaml.set(b + "term-end", s.termEndAt());
+        }
+        int pi = 0;
+        for (var p : ms.parties()) {
+            String b = base + "parties." + (pi++) + ".";
+            yaml.set(b + "id", p.id().toString()); yaml.set(b + "issuer", p.issuer() == null ? null : p.issuer().toString());
+            yaml.set(b + "issuer-name", p.issuerName()); yaml.set(b + "order", p.order().name()); yaml.set(b + "roe", p.roe().name());
+            yaml.set(b + "target", p.target()); yaml.set(b + "commander", p.fieldCommander()); yaml.set(b + "members", new ArrayList<>(p.members()));
+            yaml.set(b + "leader-present", p.leaderPresent()); yaml.set(b + "officer-present", p.officerPresent());
+            yaml.set(b + "dispatched-at", p.dispatchedAt()); yaml.set(b + "status", p.status());
+        }
+    }
+
+    private void loadMilitary(YamlConfiguration yaml, String base, Faction f) {
+        var ms = f.military();
+        ms.setApproachActive(yaml.getBoolean(base + "approach-active", false));
+        String ac = yaml.getString(base + "approach-coup", null); if (ac != null) ms.setApproachCoupId(UUID.fromString(ac));
+        ConfigurationSection ap = yaml.getConfigurationSection(base + "approach");
+        if (ap != null) for (String k : ap.getKeys(false)) ms.approachChoices().put(UUID.fromString(k), yaml.getString(base + "approach." + k, ""));
+        ms.setCrisisKind(yaml.getString(base + "crisis-kind", "NONE")); ms.setCrisisPath(yaml.getString(base + "crisis-path", ""));
+        ms.setCrisisSince(yaml.getLong(base + "crisis-since", 0));
+        ms.setPrestige(yaml.getDouble(base + "prestige", 0)); ms.setWarsWon(yaml.getInt(base + "wars-won", 0)); ms.setWarsLost(yaml.getInt(base + "wars-lost", 0));
+        ms.setMonuments(yaml.getInt(base + "monuments", 0)); ms.setHumiliated(yaml.getBoolean(base + "humiliated", false));
+        ms.setCommendDay(yaml.getString(base + "commend-day", "")); ms.setCommendationsToday(yaml.getInt(base + "commendations-today", 0));
+        ms.setLastPayrollTotal(yaml.getDouble(base + "last-payroll-total", 0)); ms.setLastPayrollMet(yaml.getBoolean(base + "last-payroll-met", true));
+        ms.setLastMusterAt(yaml.getLong(base + "last-muster-at", 0)); ms.setRallyPoint(yaml.getString(base + "rally-point", ""));
+        for (String r : yaml.getStringList(base + "reports")) ms.reports().add(r);
+        ConfigurationSection sec = yaml.getConfigurationSection(base + "soldiers");
+        if (sec != null) for (String k : sec.getKeys(false)) {
+            String b = base + "soldiers." + k + ".";
+            var s = new com.argutus.factions.model.Soldier(UUID.fromString(k),
+                    com.argutus.factions.logic.MilitaryMath.Rank.valueOf(yaml.getString(b + "rank", "RECRUIT")), yaml.getLong(b + "enlisted-at", 0));
+            s.setStatus(com.argutus.factions.model.Soldier.Status.valueOf(yaml.getString(b + "status", "ACTIVE")));
+            s.setServiceDays(yaml.getInt(b + "service-days", 0)); s.setMustersAnswered(yaml.getInt(b + "musters-answered", 0)); s.setMustersCalled(yaml.getInt(b + "musters-called", 0));
+            s.setBattles(yaml.getInt(b + "battles", 0)); s.setDefenseEvents(yaml.getInt(b + "defense-events", 0)); s.setTrainingCycles(yaml.getInt(b + "training", 0));
+            s.setCommendations(yaml.getInt(b + "commendations", 0)); s.setArrears(yaml.getDouble(b + "arrears", 0)); s.setArrearsDays(yaml.getInt(b + "arrears-days", 0));
+            s.setPostingKind(yaml.getString(b + "posting-kind", "")); s.setPostingTarget(yaml.getString(b + "posting-target", "")); s.setRoyalGuard(yaml.getBoolean(b + "royal-guard", false));
+            s.setPensionCredited(yaml.getBoolean(b + "pension", false)); s.setLastDemotionCause(yaml.getString(b + "demotion-cause", ""));
+            s.setPromotionApprovalPending(yaml.getBoolean(b + "approval-pending", false)); s.setMusterAlertPending(yaml.getBoolean(b + "muster-pending", false)); s.setTermEndAt(yaml.getLong(b + "term-end", 0));
+            ms.soldiers().put(s.player(), s);
+        }
+        ConfigurationSection ps = yaml.getConfigurationSection(base + "parties");
+        if (ps != null) for (String k : ps.getKeys(false)) {
+            String b = base + "parties." + k + ".";
+            String iss = yaml.getString(b + "issuer", null);
+            var p = new com.argutus.factions.model.WarParty(UUID.fromString(yaml.getString(b + "id")), f.id(),
+                    iss == null ? null : UUID.fromString(iss), yaml.getString(b + "issuer-name", ""), yaml.getLong(b + "dispatched-at", 0));
+            p.setOrder(com.argutus.factions.logic.MusterMath.OrderType.valueOf(yaml.getString(b + "order", "DEFEND")));
+            p.setRoe(com.argutus.factions.logic.MusterMath.Roe.valueOf(yaml.getString(b + "roe", "SOLDIERS_ONLY")));
+            p.setTarget(yaml.getString(b + "target", "")); p.setFieldCommander(yaml.getString(b + "commander", ""));
+            p.members().addAll(yaml.getStringList(b + "members"));
+            p.setLeaderPresent(yaml.getBoolean(b + "leader-present", false)); p.setOfficerPresent(yaml.getBoolean(b + "officer-present", false));
+            p.setStatus(yaml.getString(b + "status", "ACTIVE"));
+            ms.parties().add(p);
+        }
+    }
+
     public void load(FactionManager manager) {
         if (!file.exists()) {
             return;
@@ -372,6 +453,7 @@ public final class FactionStore {
                 if (!iDay.isEmpty() && iToday > 0) f.recordInterimSpend(iDay, iToday);
                 for (String h : yaml.getStringList(base + "succession-history")) f.successionHistory().add(h);
                 f.setConstitution(loadConstitution(yaml, base + "constitution.", true));
+                loadMilitary(yaml, base + "military.", f);
                 // Phase 2/3/4 faction state.
                 f.setDoctrineId(yaml.getString(base + "doctrine", "none"));
                 f.setDoctrineCooldownUntil(yaml.getLong(base + "doctrine-cooldown-until", 0));
@@ -380,6 +462,7 @@ public final class FactionStore {
                 f.setCompositionShare(yaml.getDouble(base + "composition-share", 0));
                 f.setCompositionDistinctRaces(yaml.getInt(base + "composition-distinct", 0));
                 f.setWatchEnabled(yaml.getBoolean(base + "watch-enabled", false));
+                f.setVampireWelcome(yaml.getBoolean(base + "vampire-welcome", false));
                 f.setSabotageUntil(yaml.getLong(base + "sabotage-until", 0));
                 f.setDecapitatedUntil(yaml.getLong(base + "decapitated-until", 0));
                 f.setDecapitateImmuneUntil(yaml.getLong(base + "decapitate-immune-until", 0));
@@ -490,6 +573,8 @@ public final class FactionStore {
                 war.scoreB = yaml.getDouble("wars." + key + ".score-b", 0.0);
                 war.appliedTerms = yaml.getString("wars." + key + ".applied-terms", "");
                 war.endedAt = yaml.getLong("wars." + key + ".ended-at", 0L);
+                war.goals = yaml.getString("wars." + key + ".goals", "");
+                war.goalDetail = yaml.getString("wars." + key + ".goal-detail", "");
                 manager.wars().put(key, war);
             }
         }

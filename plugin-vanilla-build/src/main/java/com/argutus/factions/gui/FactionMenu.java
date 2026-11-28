@@ -57,7 +57,7 @@ public final class FactionMenu implements Listener {
         HUB, FACTION_LIST, FACTION_INFO, MEMBERS, MEMBER_DETAIL, PICKER,
         TREASURY, AMOUNT, SETTAX, CLAIMS, CLAIMS_LIST, GOVERNMENT, GOV_LIST,
         GOV_DETAIL, TITLES, DOCTRINES, DIPLOMACY, RELATION, POLITICS,
-        SPY_ACTIONS, SPY_TARGETS, VOTE, INFO, CONFIRM
+        SPY_ACTIONS, SPY_TARGETS, VOTE, INFO, CONFIRM, MILITARY, WAR_ORDERS, COUP_APPROACH
     }
 
     public enum AnvilMode { CREATE, RENAME, DESC, SECEDE }
@@ -245,6 +245,9 @@ public final class FactionMenu implements Listener {
             case DIPLOMACY -> openDiplomacy(player, holder);
             case RELATION -> openRelation(player, holder);
             case POLITICS -> openPolitics(player);
+            case MILITARY -> openMilitary(player);
+            case WAR_ORDERS -> openWarOrders(player);
+            case COUP_APPROACH -> openCoupApproach(player);
             case SPY_ACTIONS -> openSpyActions(player);
             case SPY_TARGETS -> openSpyTargets(player, holder);
             case VOTE -> openVote(player);
@@ -259,6 +262,8 @@ public final class FactionMenu implements Listener {
             case MEMBER_DETAIL, PICKER -> Panel.MEMBERS;
             case AMOUNT, SETTAX -> Panel.TREASURY;
             case SPY_TARGETS -> Panel.SPY_ACTIONS;
+            case MILITARY, WAR_ORDERS -> Panel.HUB;
+            case COUP_APPROACH -> Panel.POLITICS;
             case RELATION -> Panel.DIPLOMACY;
             case GOV_DETAIL -> Panel.GOV_LIST;
             default -> Panel.HUB;
@@ -293,6 +298,8 @@ public final class FactionMenu implements Listener {
                 List.of("Alliances, truces, war."), "panel:DIPLOMACY"));
         inv.setItem(slot, item(Material.ENDER_EYE, "&ePolitics & Espionage",
                 List.of("Coups, the Watch, spies, exile."), "panel:POLITICS"));
+        inv.setItem(32, item(Material.IRON_SWORD, "&eMilitary & War",
+                List.of("Enlistment, ranks, payroll, postings, musters, dispatch, prestige" + (f.military().approachActive() ? " - THE APPROACH AWAITS" : "") + "."), "panel:MILITARY"));
         inv.setItem(34, item(Material.WRITTEN_BOOK, "&eConstitution",
                 List.of("Read your faction's constitution (or /f constitution).",
                         f.constitution() != null && f.constitution().reviewPending()
@@ -363,6 +370,14 @@ public final class FactionMenu implements Listener {
         lines.add("Composition: &f" + m().compositionOf(f).display()
                 + (f.compositionRace() != null ? " (" + f.compositionRace() + " "
                 + Math.round(f.compositionShare() * 100) + "%)" : ""));
+        if (com.argutus.factions.logic.CompositionMath.nearLine(m().compositionOf(f), f.compositionShare(),
+                plugin.getConfig().getDouble("composition.near-line-band", 0.10))) {
+            lines.add("&eNear the line: a few departures \u2014 or a single cure \u2014 could end your "
+                    + m().compositionOf(f).display() + ".");
+        }
+        if (f.vampireWelcome()) {
+            lines.add("&dPolicy: vampires of any race are welcome here.");
+        }
         lines.add("Watch: &f" + (plugin.politics().watchActive(f) ? "on" : "off")
                 + " &7| Recruitment: &f" + (f.open() ? "open" : "invite-only"));
         long now = System.currentTimeMillis();
@@ -844,6 +859,14 @@ public final class FactionMenu implements Listener {
                 List.of("Current: " + com.argutus.factions.model.Doctrine.fromId(f.doctrineId()).display()), "panel:DOCTRINES"));
         inv.setItem(slot++, item(Material.PLAYER_HEAD, "&eComposition",
                 List.of("Your faction's racial composition status."), "info:composition"));
+        if (GuiAccess.isLeader(f.rankOf(player.getUniqueId()))) {
+            inv.setItem(slot++, item(Material.REDSTONE,
+                    "&dVampires Welcome: " + (f.vampireWelcome() ? "&aON" : "&7OFF"),
+                    List.of("Policy: vampires of any race are welcome here.",
+                            "Currently: " + (f.vampireWelcome() ? "ON - vampires welcome." : "OFF - no standing welcome."),
+                            "Leader only - click to toggle."),
+                    "do:vampiretoggle"));
+        }
         // Government-specific quick actions (visibility mirrors the commands).
         String govId = f.governmentId();
         int q = 28;
@@ -1149,6 +1172,86 @@ public final class FactionMenu implements Listener {
         inv.setItem(53, closeItem());
     }
 
+    // ---------------- Phase 9 panels ----------------
+    private void finish(Inventory inv, Holder h) {
+        int sz = inv.getSize();
+        inv.setItem(sz - 9, backItem(h.panel));
+        inv.setItem(sz - 1, closeItem());
+    }
+    private void openMilitary(Player player) {
+        Faction f = m().factionOf(player.getUniqueId());
+        Holder h = new Holder(Panel.MILITARY);
+        Inventory inv = open(player, h, 54, "&6Military");
+        if (f == null) { inv.setItem(4, item(Material.PAPER, "&7You are factionless", List.of(), null)); finish(inv, h); return; }
+        var s = m().soldier(f, player.getUniqueId());
+        var rt = m().militaryRuntime();
+        List<String> lines = new ArrayList<>();
+        lines.add("Standing: " + f.military().activeSoldiers() + "/" + com.argutus.factions.logic.MilitaryMath.standingCap(Math.max(1, f.memberCount()), f.governmentId()));
+        lines.add("Payroll: " + (f.military().lastPayrollMet() ? "MET" : "UNMET") + " - last " + FactionManager.money(f.military().lastPayrollTotal()) + " (visible on purpose)");
+        lines.add("Prestige: " + f.military().prestige() + " (" + com.argutus.factions.logic.PrestigeMath.rating(f.military().prestige()) + ")");
+        lines.add("Crisis: " + f.military().crisisKind());
+        if (s != null) {
+            lines.add("You: " + com.argutus.factions.logic.MilitaryMath.rankName(f.governmentId(), s.rank()) + " [" + s.status() + "] score " + Math.round(rt.score(f, s)));
+            lines.add("Musters " + s.mustersAnswered() + "/" + s.mustersCalled() + " | training " + s.trainingCycles() + " | commendations " + s.commendations());
+            lines.add("Arrears owed to you: " + FactionManager.money(s.arrears()));
+            if (!s.postingKind().isEmpty()) lines.add("Posting: " + s.postingKind() + " " + s.postingTarget());
+            if (s.musterAlertPending()) lines.add("MUSTER OPEN - rally " + f.military().rallyPoint());
+        } else lines.add("You are not enlisted.");
+        inv.setItem(4, item(Material.IRON_CHESTPLATE, "&6" + f.name() + " Army", lines, null));
+        int slot = 19;
+        if (s == null || s.status() != com.argutus.factions.model.Soldier.Status.ACTIVE)
+            inv.setItem(slot++, item(Material.LIME_WOOL, "&aEnlist", List.of("Join the standing army at Recruit."), "do:mil-enlist"));
+        if (s != null && s.status() == com.argutus.factions.model.Soldier.Status.ACTIVE) {
+            inv.setItem(slot++, item(Material.RED_WOOL, "&cDischarge", List.of("Peacetime: muster out to the reserves. Wartime: desertion record."), "do:mil-discharge"));
+            inv.setItem(slot++, item(Material.BOOK, "&eTrain", List.of("Run a training cycle (+promotion score)."), "do:mil-train"));
+            inv.setItem(slot++, item(Material.GRASS_BLOCK, "&eGarrison This Claim", List.of("Post yourself to the claim you stand in."), "do:mil-garrison"));
+            inv.setItem(slot++, item(Material.COMPASS, "&eAnswer Muster", List.of("Answer an open muster call."), "do:mil-answer"));
+        }
+        if (s != null && s.status() == com.argutus.factions.model.Soldier.Status.RESERVE)
+            inv.setItem(slot++, item(Material.YELLOW_WOOL, "&eRecall to Service", List.of("Declared war only; returns at muster-out rank."), "do:mil-recall"));
+        inv.setItem(slot++, item(Material.FILLED_MAP, "&eWar Orders", List.of("Dispatch parties, ROE, after-action reports, expected defenders."), "panel:WAR_ORDERS"));
+        inv.setItem(slot++, item(Material.GOLD_INGOT, "&eMercenary Board", List.of("Opens the ArgutusNPCs mercenary board when present."), "do:mil-merc"));
+        if (f.military().approachActive())
+            inv.setItem(slot, item(Material.ENDER_EYE, "&5THE APPROACH", List.of("A plot ripens. Your answer is secret until resolution."), "panel:COUP_APPROACH"));
+        // Reserves + pending approvals summary
+        List<String> extra = new ArrayList<>();
+        for (var sol : f.military().soldiers().values()) {
+            if (sol.status() == com.argutus.factions.model.Soldier.Status.RESERVE) extra.add("Reserve: " + FactionManager.nameOf(sol.player()) + " (" + com.argutus.factions.logic.MilitaryMath.rankName(f.governmentId(), sol.rank()) + ")");
+            if (sol.promotionApprovalPending()) extra.add("AWAITING LEADER APPROVAL: " + FactionManager.nameOf(sol.player()) + " (past Captain)");
+        }
+        if (!extra.isEmpty()) inv.setItem(49, item(Material.PAPER, "&eReserves & Approvals", extra, null));
+        finish(inv, h);
+    }
+    private void openWarOrders(Player player) {
+        Faction f = m().factionOf(player.getUniqueId());
+        Holder h = new Holder(Panel.WAR_ORDERS);
+        Inventory inv = open(player, h, 54, "&6War Orders");
+        if (f == null) { finish(inv, h); return; }
+        List<String> def = new ArrayList<>();
+        for (String claim : f.claims()) { int dcount = m().militaryRuntime().expectedDefenders(f, claim); if (dcount > 0) def.add(claim + ": " + dcount + " posted defenders"); }
+        if (def.isEmpty()) def.add("No garrison postings - expected defenders come from REAL postings only.");
+        inv.setItem(4, item(Material.SHIELD, "&6Expected Defenders", def, null));
+        int slot = 19;
+        for (String order : List.of("DEFEND", "PATROL", "RAID", "ESCORT", "GARRISON_RELIEF")) {
+            inv.setItem(slot++, item(Material.IRON_SWORD, "&eDispatch " + order, List.of("ROE: soldiers-only (change via /f military dispatch).", "Party = all active soldiers, capped by commander rank.", "Orders carry YOUR name into the ledger."), "do:mil-dispatch-" + order));
+        }
+        inv.setItem(slot++, item(Material.BELL, "&eCall Muster", List.of("Alerts every enlisted member (GUI + login notice)."), "do:mil-muster"));
+        List<String> reps = new ArrayList<>();
+        for (String r : f.military().reports()) reps.add(r);
+        if (reps.isEmpty()) reps.add("No after-action reports yet.");
+        inv.setItem(49, item(Material.WRITTEN_BOOK, "&eAfter-Action Reports", reps, null));
+        finish(inv, h);
+    }
+    private void openCoupApproach(Player player) {
+        Holder h = new Holder(Panel.COUP_APPROACH);
+        Inventory inv = open(player, h, 27, "&5The Approach");
+        inv.setItem(4, item(Material.PAPER, "&5A plot ripens in the barracks", List.of("Your choice is SECRET until resolution.", "Officers' choices weigh most; a General is a kingmaker."), null));
+        inv.setItem(11, item(Material.RED_WOOL, "&cJOIN the plot", List.of(), "do:mil-approach-JOIN"));
+        inv.setItem(13, item(Material.LIME_WOOL, "&aStay LOYAL", List.of("Report it - the leader is warned; the plot may abort or accelerate."), "do:mil-approach-LOYAL"));
+        inv.setItem(15, item(Material.WHITE_WOOL, "&fSTAND ASIDE", List.of(), "do:mil-approach-ASIDE"));
+        finish(inv, h);
+    }
+
     private void openSpyActions(Player player) {
         Holder h = new Holder(Panel.SPY_ACTIONS);
         Inventory inv = open(player, h, 27, "&6Spy Missions");
@@ -1325,6 +1428,14 @@ public final class FactionMenu implements Listener {
                             + "open recruitment - but coups are easier against you (-10) and the treasury keeps only 90% of the levy.");
                     default -> lines.add("No composition effects at this size/mix. 4+ members to count; "
                             + "90%+ one race = Ethnostate, 75-89% = Dominant, 4+ races none above 40% = Melting Pot.");
+                }
+                if (com.argutus.factions.logic.CompositionMath.nearLine(status, f.compositionShare(),
+                        plugin.getConfig().getDouble("composition.near-line-band", 0.10))) {
+                    lines.add("&eNear the line: a few departures \u2014 or a single cure \u2014 could end your "
+                            + status.display() + ".");
+                }
+                if (f.vampireWelcome()) {
+                    lines.add("&dPolicy: vampires of any race are welcome here.");
                 }
                 if (m().isCursed(f)) {
                     lines.add("&5Your Theocracy is CURSED: Strength at the Cursed Altar, +25% vs living mobs, "
@@ -1876,11 +1987,32 @@ public final class FactionMenu implements Listener {
                         act(player, "rite");
                         reopen(player, Panel.GOVERNMENT);
                     }, Panel.GOVERNMENT);
+            case "mil-enlist" -> { act(player, "military", "enlist"); reopen(player, Panel.MILITARY); }
+            case "mil-discharge" -> { act(player, "military", "discharge"); reopen(player, Panel.MILITARY); }
+            case "mil-recall" -> { act(player, "military", "recall"); reopen(player, Panel.MILITARY); }
+            case "mil-train" -> { act(player, "military", "train"); reopen(player, Panel.MILITARY); }
+            case "mil-answer" -> { act(player, "military", "answer"); reopen(player, Panel.MILITARY); }
+            case "mil-merc" -> { act(player, "mercenary"); reopen(player, Panel.MILITARY); }
+            case "mil-muster" -> { act(player, "military", "muster"); reopen(player, Panel.WAR_ORDERS); }
+            case "mil-garrison" -> {
+                if (f != null) {
+                    String key = FactionManager.chunkKey(player.getLocation().getChunk());
+                    if (f.claims().contains(key)) act(player, "military", "post", "garrison", key);
+                    else m().msg(player, "&cStand in one of your faction's claims to garrison it.");
+                }
+                reopen(player, Panel.MILITARY);
+            }
             case "watchtoggle" -> {
                 if (f != null) {
                     act(player, "watch", f.watchEnabled() ? "off" : "on");
                 }
                 reopen(player, Panel.POLITICS);
+            }
+            case "vampiretoggle" -> {
+                if (f != null) {
+                    act(player, "policy", "vampirewelcome", f.vampireWelcome() ? "off" : "on");
+                }
+                reopen(player, Panel.GOVERNMENT);
             }
             case "couppalace" -> askConfirm(player, "Start a palace coup",
                     List.of("Bond: " + FactionManager.money(plugin.getConfig().getDouble("coups.bond", 250))
@@ -1935,7 +2067,15 @@ public final class FactionMenu implements Listener {
                 reopen(player, Panel.HUB);
             }
             default -> {
-                if (verb.startsWith("civilwar:")) {
+                if (verb.startsWith("mil-dispatch-")) {
+                    String order = verb.substring("mil-dispatch-".length());
+                    askConfirm(player, "Dispatch " + order,
+                            List.of("ROE soldiers-only; your name enters the ledger as the ordering authority.", "Risk: a present leader/officer is a body on the field - killable and capturable."),
+                            () -> { act(player, "military", "dispatch", order, "SOLDIERS_ONLY", f == null ? "" : m().militaryRuntime().capitalClaim(f)); reopen(player, Panel.WAR_ORDERS); }, Panel.WAR_ORDERS);
+                } else if (verb.startsWith("mil-approach-")) {
+                    act(player, "military", "approach", verb.substring("mil-approach-".length()).toLowerCase());
+                    reopen(player, Panel.HUB);
+                } else if (verb.startsWith("civilwar:")) {
                     String choice = verb.substring("civilwar:".length());
                     askConfirm(player, "Civil war settlement: " + choice,
                             List.of("This settles the civil war for your faction. Final."),

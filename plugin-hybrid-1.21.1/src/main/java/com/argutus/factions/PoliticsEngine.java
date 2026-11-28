@@ -172,6 +172,11 @@ public final class PoliticsEngine {
         return null;
     }
 
+    /** Phase 9: unpaid-soldier arrears lower coup thresholds (up to -15 points) — an unpaid army stops being yours. */
+    private int arrearsPoints(Faction f) {
+        return (int) Math.round(manager.militaryRuntime().arrearsPressure(f) * 15.0);
+    }
+
     private int coupPercent(Faction f, Coup.Route route) {
         boolean incite = System.currentTimeMillis() < f.inciteUntil();
         boolean fascistHighTax = "fascist".equals(f.governmentId())
@@ -179,13 +184,17 @@ public final class PoliticsEngine {
                 && f.taxRate() > fascist.highTaxThreshold();
         CompositionStatus composition = manager.compositionOf(f);
         return switch (route) {
-            case PALACE -> CoupMath.palacePercent(incite, fascistHighTax, composition);
-            case POPULAR -> CoupMath.popularPercent(incite, fascistHighTax, composition);
+            case PALACE -> Math.max(5, CoupMath.palacePercent(incite, fascistHighTax, composition) - arrearsPoints(f));
+            case POPULAR -> Math.max(5, CoupMath.popularPercent(incite, fascistHighTax, composition) - arrearsPoints(f));
             case JUNTA_NOCONFIDENCE -> CoupMath.juntaOfficerPercent();
         };
     }
 
     private void checkCoupThreshold(Faction f, Coup coup) {
+        // Phase 9: a ripening plot sends THE APPROACH to enlisted players/officers (once per plot).
+        if (!f.military().approachActive() && f.military().activeSoldiers() > 0) {
+            manager.militaryRuntime().openApproach(f, coup.id());
+        }
         int population = coup.route() == Coup.Route.JUNTA_NOCONFIDENCE
                 ? (int) f.members().values().stream().filter(m -> m.rank.atLeast(Rank.OFFICER)).count()
                 : f.memberCount();
@@ -286,7 +295,24 @@ public final class PoliticsEngine {
         }
     }
 
+    /** Phase 9: military weight at resolution. LOYAL answers warn the leader; a General who JOINs and wins graduates to leader via setLeader in coupSucceeds when they are the plotter. Choices were secret until now. */
+    private void resolveApproachWeights(Faction f, Coup coup, boolean succeeded) {
+        if (!f.military().approachActive()) return;
+        double[] w = manager.militaryRuntime().approachWeights(f);
+        plugin.getLogger().info("GAZETTE|coup_military_weight|" + f.name() + "|plot=" + w[0] + "|regime=" + w[1] + "|succeeded=" + succeeded);
+        FactionEvents.emit(plugin, "coup_military_weight", f, null, "Military weight plot " + w[0] + " vs regime " + w[1]);
+        for (var e : f.military().approachChoices().entrySet()) {
+            if ("LOYAL".equals(e.getValue())) {
+                Player leader = Bukkit.getPlayer(f.leader());
+                if (leader != null) manager.msg(leader, "&eA loyal soldier reported the plot (post-resolution disclosure).");
+            }
+        }
+        // Military graduation: an enlisted GENERAL who plotted and won takes command (already leader via setLeader when plotter).
+        manager.militaryRuntime().closeApproach(f);
+    }
+
     private void coupSucceeds(Faction f, Coup coup) {
+        resolveApproachWeights(f, coup, true);
         long now = System.currentTimeMillis();
         manager.coups().remove(coup);
         manager.deposit(coup.plotter(), coup.bond()); // bond returned on success
@@ -305,6 +331,7 @@ public final class PoliticsEngine {
     }
 
     private void coupFails(Faction f, Coup coup) {
+        resolveApproachWeights(f, coup, false);
         long now = System.currentTimeMillis();
         manager.coups().remove(coup);
         int supportPercent = coup.supportPercent(f.memberCount());

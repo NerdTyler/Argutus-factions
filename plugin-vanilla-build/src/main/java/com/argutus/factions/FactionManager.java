@@ -59,6 +59,11 @@ public final class FactionManager {
         public double scoreA;
         public double scoreB;
         public String appliedTerms = "";
+        /** Phase 9 war goals: comma-joined goal ids beside TERRITORIAL/RELIGIOUS (LIMITED wars). */
+        public String goals = "";
+        /** Goal detail text (named resource claim / route / warehouse), free text. */
+        public String goalDetail = "";
+        public boolean hasGoal(String g) { return com.argutus.factions.logic.ReligiousWarMath.hasType(goals, g); }
         public long endedAt;
 
         public boolean hasType(String t) { return com.argutus.factions.logic.ReligiousWarMath.hasType(types, t); }
@@ -143,6 +148,34 @@ public final class FactionManager {
     }
 
     public ArgutusFactions plugin() { return plugin; }
+    private MilitaryRuntime militaryRuntime;
+    public MilitaryRuntime militaryRuntime() { if (militaryRuntime == null) militaryRuntime = new MilitaryRuntime(this); return militaryRuntime; }
+    private com.argutus.factions.hook.NpcsHook npcsHook;
+    public com.argutus.factions.hook.NpcsHook npcsHook() { if (npcsHook == null) npcsHook = new com.argutus.factions.hook.NpcsHook(plugin.getLogger()); return npcsHook; }
+    // ---- Phase 9 public military API (see hook.MilitaryHook; Director paths intentionally absent) ----
+    public com.argutus.factions.model.Soldier soldier(UUID factionId, UUID player) { Faction f = byId(factionId); return f == null ? null : militaryRuntime().soldier(f, player); }
+    public com.argutus.factions.model.Soldier soldier(Faction f, UUID player) { return militaryRuntime().soldier(f, player); }
+    public String enlistPlayer(Faction f, UUID player) { return militaryRuntime().enlist(f, player); }
+    public String dischargePlayer(Faction f, UUID player, boolean byLeader) { return militaryRuntime().discharge(f, player, byLeader); }
+    public int expectedDefenders(UUID factionId, String claimKey) { Faction f = byId(factionId); return f == null ? 0 : militaryRuntime().expectedDefenders(f, claimKey); }
+    public void fileAfterActionReport(UUID factionId, UUID partyId, int returned, int casualties, String result) { Faction f = byId(factionId); if (f != null) militaryRuntime().fileReport(f, partyId, returned, casualties, result); }
+    /** Phase 9 espionage seam: best ACCESS LEVEL of actor inside target, from live infiltrator depth. */
+    public com.argutus.factions.logic.EspionageAccess espionageAccessLevel(UUID actorFactionId, UUID targetFactionId) {
+        com.argutus.factions.logic.EspionageAccess best = com.argutus.factions.logic.EspionageAccess.NONE;
+        for (Infiltrator inf : infiltrators.values()) {
+            if (!inf.trueFactionId().equals(actorFactionId) || !inf.hostFactionId().equals(targetFactionId)) continue;
+            Faction host = byId(targetFactionId);
+            int depth = 0;
+            if (host != null && host.members().containsKey(inf.agent())) {
+                depth = 1;
+                if (inf.exposure() > 0) depth = 2;
+                Rank r = host.rankOf(inf.agent());
+                if (r != null && r.atLeast(Rank.OFFICER)) depth = 3;
+            }
+            best = com.argutus.factions.logic.EspionageAccess.best(best, com.argutus.factions.logic.EspionageAccess.fromDepth(depth));
+        }
+        return best;
+    }
     public RacesHook racesHook() { return racesHook; }
     public SkillsHook skillsHook() { return skillsHook; }
     public FaithHook faithHook() { return faithHook; }
@@ -603,6 +636,7 @@ public final class FactionManager {
 
     /** Hourly: succession stages + due pending amendments. */
     public void hourlySuccessionAndAmendments() {
+        militaryRuntime().evaluateCrises(); // Phase 9 constitutional crisis evaluation (hourly)
         long now = System.currentTimeMillis();
         for (Faction f : new ArrayList<>(factions.values())) {
             // Pending constitution amendments whose delay has elapsed.
@@ -1105,6 +1139,25 @@ public final class FactionManager {
         announce(b, "&c" + a.name() + " has declared war on you!");
         if (war.isReligious()) FactionEvents.religiousWarDeclared(plugin, a, b, actorName, war.faithId);
         else FactionEvents.warDeclared(plugin, a, b, actorName);
+        // Phase 9: war declaration fires muster alerts on BOTH sides.
+        militaryRuntime().muster(a, a.leader(), "");
+        militaryRuntime().muster(b, b.leader(), "");
+        save();
+    }
+
+    /** Phase 9: declare a LIMITED war with RESOURCE/PRESTIGE goals (no annexation beyond terms). Each goal is recorded with its own CB evidence line in the event log. */
+    public void declareWarWithGoals(Faction a, Faction b, String actorName, java.util.Set<String> goals, String goalDetail, String cbEvidence) {
+        declareWar(a, b, actorName);
+        WarData war = wars.get(pairKey(a.id(), b.id()));
+        if (war != null) {
+            war.goals = String.join(",", goals);
+            war.goalDetail = goalDetail == null ? "" : goalDetail;
+            if (war.hasGoal("ACKNOWLEDGMENT") || war.hasGoal("MONUMENT") || war.hasGoal("FLAG"))
+                FactionEvents.emit(plugin, "war_goals", a, actorName, "LIMITED prestige war on " + b.name() + ": goals " + war.goals + " - CB: " + cbEvidence);
+            else
+                FactionEvents.emit(plugin, "war_goals", a, actorName, "LIMITED resource war on " + b.name() + ": goals " + war.goals + " at " + war.goalDetail + " - CB: " + cbEvidence);
+            plugin.getLogger().info("GAZETTE|war_declared|" + a.name() + " vs " + b.name() + "|goals=" + war.goals + "|cb=" + cbEvidence);
+        }
         save();
     }
 
@@ -1553,6 +1606,8 @@ public final class FactionManager {
                         + "An officer can /f crown to take over.");
             }
         }
+        // 2b) Phase 9 military daily cycle: service days, payroll + arrears, auto-promotion, levy, prestige.
+        militaryRuntime().dailyCycle();
         // 3) War lapse.
         for (String key : new ArrayList<>(wars.keySet())) {
             WarData war = wars.get(key);

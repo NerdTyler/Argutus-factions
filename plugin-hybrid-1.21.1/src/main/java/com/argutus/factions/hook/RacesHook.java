@@ -14,6 +14,12 @@ import java.util.logging.Logger;
  * (enum; name() is the race id). No compile-time dependency, mirroring how the
  * factions plugin must survive the races plugin being absent or reloaded.
  *
+ * Subrace Unity (v1.4.1): composition and homeland reads use the EFFECTIVE
+ * race - RaceManager#getEffectiveRace(UUID) when that method exists (a
+ * Vampire subrace carrier counts as VAMPIRE, everyone else as their base
+ * race), falling back to getRace on older races builds. Still read-only:
+ * this hook never writes race state.
+ *
  * What this hook canNOT do: ArgutusRaces has no API to modify its internal
  * passive effects (Vampire sunlight, Merfolk dry-out clock, Aarakocra flight
  * hunger, Treant Verdant Presence radius, Tiefling Hellish Rebuke chance).
@@ -26,6 +32,7 @@ public final class RacesHook {
     private final Logger logger;
     private Object raceManager;
     private Method getRaceMethod;
+    private Method getEffectiveRaceMethod;
     private boolean resolved;
 
     public RacesHook(Logger logger) {
@@ -36,16 +43,30 @@ public final class RacesHook {
         if (resolved) {
             return raceManager != null;
         }
-        resolved = true;
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusRaces");
             if (plugin == null) {
+                resolved = true;
                 logger.info("ArgutusRaces not present - composition/homeland features run race-blind.");
                 return false;
             }
             Method getManager = plugin.getClass().getMethod("getRaceManager");
             raceManager = getManager.invoke(plugin);
+            if (raceManager == null) {
+                // Enable-order race: ArgutusRaces exists but has not finished
+                // enabling. Do NOT latch — retry on the next call.
+                logger.fine("ArgutusRaces RaceManager not ready yet - hook retries on next use.");
+                return false;
+            }
+            resolved = true;
             getRaceMethod = raceManager.getClass().getMethod("getRace", UUID.class);
+            // Optional (Subrace Unity): older races builds have no effective-race API.
+            try {
+                getEffectiveRaceMethod = raceManager.getClass().getMethod("getEffectiveRace", UUID.class);
+            } catch (NoSuchMethodException e) {
+                getEffectiveRaceMethod = null;
+                logger.info("ArgutusRaces has no getEffectiveRace - composition/homeland read base race.");
+            }
             logger.info("ArgutusRaces hooked for composition + homeland synergy.");
             return true;
         } catch (ReflectiveOperationException e) {
@@ -59,10 +80,25 @@ public final class RacesHook {
         return resolve();
     }
 
-    /** Race id (lowercase enum name, e.g. "demon") or null when unknown/absent. */
+    /**
+     * Effective race id (lowercase enum name, e.g. "demon") or null when
+     * unknown/absent. Prefers RaceManager#getEffectiveRace (Subrace Unity:
+     * a Vampire subrace carrier reads as "vampire"); falls back to getRace
+     * when the effective-race method did not resolve, errors, or returns null.
+     */
     public String raceIdOf(UUID player) {
         if (!resolve()) {
             return null;
+        }
+        if (getEffectiveRaceMethod != null) {
+            try {
+                Object race = getEffectiveRaceMethod.invoke(raceManager, player);
+                if (race != null) {
+                    return ((Enum<?>) race).name().toLowerCase(Locale.ROOT);
+                }
+            } catch (ReflectiveOperationException e) {
+                // fall through to the base-race read
+            }
         }
         try {
             Object race = getRaceMethod.invoke(raceManager, player);

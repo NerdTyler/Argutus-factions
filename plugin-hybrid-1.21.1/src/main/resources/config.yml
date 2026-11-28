@@ -118,6 +118,12 @@ civil-war:
   settlement-hours: 24
   winner-immunity-days: 14
 
+# Racial composition (v1.4.1): near-the-line warning band. When an
+# Ethnostate/Dominant faction's state share sits within this band above
+# its status threshold, /f composition warns it is near the line.
+composition:
+  near-line-band: 0.10
+
 # Raiding / overclaim (Phase 4).
 raiding:
   break-in-enemy-claims: true
@@ -244,3 +250,23 @@ governments:
     council-vote-hours: 1
     incompetence-average-level: 100
     titles: [Technocracy, Directorate, Institute, Combine]
+
+# Military system (Phase 9, v1.5.0). Locked numbers ship as spec'd:
+# presence leader +8% / officer +4% / hard cap +12%; Junta/Fascist/Warband
+# pay x1.3 and promotion thresholds x0.8 live in MilitaryMath.
+military:
+  base-pay: 10                # daily base wage before rank bonus / gov multiplier
+  republic-term-days: 30      # Republic rotation term; muster-out pays pension credit
+  republic-pension: 100       # treasury-paid severance at term end
+  commendations-per-day: 3    # leader commendation cap per day (anti-farming)
+  technocracy-officer-skill-threshold: 100  # Core skill total required for officer steps
+  feudal-levy-per-claims: 5   # levy quota: 1 soldier owed per N claims
+  feudal-unmet-levy-surcharge: 25           # per missing levy soldier, per day
+  anarchist-muster-pay: 10    # militia: pay only on muster days
+  party-base-cap: 4           # war-party cap = base + commander rank step x per-rank
+  party-per-rank-step: 2
+  peacetime-honor-guard-cap: 2
+  presence:
+    leader-bonus: 0.08
+    officer-bonus: 0.04
+    hard-cap: 0.12

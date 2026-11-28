@@ -125,4 +125,40 @@ class CompositionMathTest {
         assertFalse(CompositionMath.honoraryCitizen(CompositionStatus.DOMINANT, "demon", "elf"));
         assertFalse(CompositionMath.honoraryCitizen(CompositionStatus.MELTING_POT, "demon", "elf"));
     }
+
+    @Test
+    void nearLineEthnostateBoundaries() {
+        // Ethnostate threshold 0.90, band 0.10 -> near the line below 1.00.
+        assertTrue(CompositionMath.nearLine(CompositionStatus.ETHNOSTATE, 0.90, 0.10));
+        assertTrue(CompositionMath.nearLine(CompositionStatus.ETHNOSTATE, 0.95, 0.10));
+        assertTrue(CompositionMath.nearLine(CompositionStatus.ETHNOSTATE, 0.999, 0.10));
+        // At/above threshold + band: safe.
+        assertFalse(CompositionMath.nearLine(CompositionStatus.ETHNOSTATE, 1.00, 0.10));
+        // A tighter band shrinks the window: 0.95 is safe with band 0.04, near with 0.06.
+        assertFalse(CompositionMath.nearLine(CompositionStatus.ETHNOSTATE, 0.95, 0.04));
+        assertTrue(CompositionMath.nearLine(CompositionStatus.ETHNOSTATE, 0.95, 0.06));
+        // Zero band: an ethnostate exactly at its threshold is not strictly below it.
+        assertFalse(CompositionMath.nearLine(CompositionStatus.ETHNOSTATE, 0.90, 0.0));
+    }
+
+    @Test
+    void nearLineDominantBoundaries() {
+        // Dominant threshold 0.75, band 0.10 -> near the line below 0.85.
+        assertTrue(CompositionMath.nearLine(CompositionStatus.DOMINANT, 0.75, 0.10));
+        assertTrue(CompositionMath.nearLine(CompositionStatus.DOMINANT, 0.80, 0.10));
+        assertTrue(CompositionMath.nearLine(CompositionStatus.DOMINANT, 0.849, 0.10));
+        assertFalse(CompositionMath.nearLine(CompositionStatus.DOMINANT, 0.85, 0.10));
+        assertFalse(CompositionMath.nearLine(CompositionStatus.DOMINANT, 0.90, 0.10));
+        assertFalse(CompositionMath.nearLine(CompositionStatus.DOMINANT, 0.75, 0.0));
+    }
+
+    @Test
+    void nearLineOtherStatusesNeverNear() {
+        assertFalse(CompositionMath.nearLine(CompositionStatus.MELTING_POT, 0.40, 0.10));
+        assertFalse(CompositionMath.nearLine(CompositionStatus.MIXED, 0.60, 0.10));
+        assertFalse(CompositionMath.nearLine(CompositionStatus.FOUNDING, 1.00, 0.10));
+        assertFalse(CompositionMath.nearLine(null, 0.95, 0.10));
+        // Negative band is clamped to 0, never widens the window backwards.
+        assertFalse(CompositionMath.nearLine(CompositionStatus.ETHNOSTATE, 0.90, -0.5));
+    }
 }
