@@ -31,6 +31,11 @@ land:
   claim-cost-tier2: 40
   claim-cost-tier3: 50
   contiguity-required: true
+  # Claim viewer window (/f map text + the GUI Chunk Map panel): half-extents in
+  # chunks around the viewer. The GUI grid caps these at 4 wide / 2 tall (a 9x5
+  # chunk window in the inventory); the text map uses the same clamped window.
+  map-half-width: 4
+  map-half-height: 2
   upkeep-tier1-chunks: 20     # chunks 1..20
   upkeep-tier1-rate: 2
   upkeep-tier2-chunks: 40     # chunks 21..40

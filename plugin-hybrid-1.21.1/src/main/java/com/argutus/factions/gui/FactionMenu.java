@@ -3,6 +3,7 @@ package com.argutus.factions.gui;
 import com.argutus.factions.ArgutusFactions;
 import com.argutus.factions.FactionManager;
 import com.argutus.factions.gov.GovernmentModule;
+import com.argutus.factions.logic.ClaimMap;
 import com.argutus.factions.logic.GuiAccess;
 import com.argutus.factions.logic.GuiMath;
 import com.argutus.factions.model.Faction;
@@ -55,7 +56,7 @@ public final class FactionMenu implements Listener {
 
     public enum Panel {
         HUB, FACTION_LIST, FACTION_INFO, MEMBERS, MEMBER_DETAIL, PICKER,
-        TREASURY, AMOUNT, SETTAX, CLAIMS, CLAIMS_LIST, GOVERNMENT, GOV_LIST,
+        TREASURY, AMOUNT, SETTAX, CLAIMS, CLAIMS_LIST, CLAIM_MAP, GOVERNMENT, GOV_LIST,
         GOV_DETAIL, TITLES, DOCTRINES, DIPLOMACY, RELATION, POLITICS,
         SPY_ACTIONS, SPY_TARGETS, VOTE, INFO, CONFIRM, MILITARY, WAR_ORDERS, COUP_APPROACH
     }
@@ -237,6 +238,7 @@ public final class FactionMenu implements Listener {
             case SETTAX -> openSetTax(player);
             case CLAIMS -> openClaims(player);
             case CLAIMS_LIST -> openClaimsList(player, holder);
+            case CLAIM_MAP -> openClaimMap(player);
             case GOVERNMENT -> openGovernment(player);
             case GOV_LIST -> openGovList(player);
             case GOV_DETAIL -> openGovDetail(player, holder);
@@ -261,6 +263,7 @@ public final class FactionMenu implements Listener {
             case FACTION_INFO -> Panel.FACTION_LIST;
             case MEMBER_DETAIL, PICKER -> Panel.MEMBERS;
             case AMOUNT, SETTAX -> Panel.TREASURY;
+            case CLAIM_MAP -> Panel.CLAIMS;
             case SPY_TARGETS -> Panel.SPY_ACTIONS;
             case MILITARY, WAR_ORDERS -> Panel.HUB;
             case COUP_APPROACH -> Panel.POLITICS;
@@ -340,6 +343,9 @@ public final class FactionMenu implements Listener {
                         "Join a faction, or found your own."), null));
         inv.setItem(11, item(Material.EMERALD, "&aFound a Faction",
                 List.of("Pick a name, then choose your government."), "do:create"));
+        inv.setItem(13, item(Material.FILLED_MAP, "&eScout the Land",
+                List.of("Open the claim map around you and see",
+                        "whose land is whose before you settle."), "panel:CLAIM_MAP"));
         inv.setItem(15, item(Material.BOOK, "&eBrowse Factions",
                 List.of("See every faction; open ones can be joined."), "panel:FACTION_LIST"));
         FactionManager.Invite invite = m().invites().get(player.getUniqueId());
@@ -784,6 +790,9 @@ public final class FactionMenu implements Listener {
         }
         inv.setItem(slot++, item(Material.FILLED_MAP, "&eList Claims",
                 List.of("Every claimed chunk, paginated."), "panel:CLAIMS_LIST"));
+        inv.setItem(slot++, item(Material.MAP, "&eChunk Map",
+                List.of("A chunk-by-chunk map of the land around you.",
+                        "North-up; the marked center is your position."), "panel:CLAIM_MAP"));
         if (m().atWar(f)) {
             inv.setItem(slot, item(Material.IRON_SWORD, "&cOverclaim",
                     List.of("Seize the enemy border chunk you stand on (war only)."), "do:overclaim"));
@@ -826,6 +835,84 @@ public final class FactionMenu implements Listener {
         }
         fillList(inv, items, h.page);
         h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
+    }
+
+    /** Wool colors for OTHER factions on the claim map, in ClaimMap's deterministic faction order. */
+    private static final Material[] MAP_PALETTE = {
+            Material.WHITE_WOOL, Material.ORANGE_WOOL, Material.MAGENTA_WOOL,
+            Material.LIGHT_BLUE_WOOL, Material.YELLOW_WOOL, Material.PINK_WOOL,
+            Material.GRAY_WOOL, Material.CYAN_WOOL, Material.PURPLE_WOOL,
+            Material.BLUE_WOOL, Material.BROWN_WOOL, Material.GREEN_WOOL,
+            Material.RED_WOOL, Material.BLACK_WOOL
+    };
+
+    /**
+     * Claim viewer (v1.5.1): a north-up chunk grid centered on the player's
+     * chunk, colored by owning faction - lime for the viewer's own faction,
+     * light gray for unclaimed, a stable palette color per other faction.
+     * Open to members and the factionless alike (scouting). Same data and
+     * window as /f map; all derivation lives in ClaimMap.
+     */
+    private void openClaimMap(Player player) {
+        Holder h = new Holder(Panel.CLAIM_MAP);
+        Inventory inv = open(player, h, 54, "&6Claim Map");
+        Faction ownF = m().factionOf(player.getUniqueId());
+        UUID ownId = ownF == null ? null : ownF.id();
+        String world = player.getWorld().getName();
+        int ccx = player.getLocation().getBlockX() >> 4;
+        int ccz = player.getLocation().getBlockZ() >> 4;
+        int halfW = ClaimMap.clampHalfWidth(plugin.getConfig().getInt("land.map-half-width", 4));
+        int halfH = ClaimMap.clampHalfHeight(plugin.getConfig().getInt("land.map-half-height", 2));
+        Map<UUID, String> names = new HashMap<>();
+        Map<UUID, java.util.Collection<String>> claimsByFaction = new HashMap<>();
+        for (Faction f : m().factions().values()) {
+            names.put(f.id(), f.name());
+            claimsByFaction.put(f.id(), f.claims());
+        }
+        List<List<ClaimMap.Cell>> grid = ClaimMap.grid(world, ccx, ccz, halfW, halfH,
+                ClaimMap.ownerIndex(claimsByFaction), names);
+        List<UUID> others = ClaimMap.otherFactions(grid, ownId, names);
+        int rows = grid.size();
+        int cols = rows == 0 ? 0 : grid.get(0).size();
+        int rowOffset = (5 - rows) / 2;
+        int colOffset = (9 - cols) / 2;
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                inv.setItem((rowOffset + r) * 9 + colOffset + c,
+                        mapCellItem(grid.get(r).get(c), ownId, others));
+            }
+        }
+        List<String> info = new ArrayList<>();
+        info.add("Centered on chunk &f" + ccx + ", " + ccz + " &7in &f" + world + "&7.");
+        info.add("North is up. The marked center cell is your position.");
+        info.add("&aLime&7 = your faction" + (ownF == null ? " (you have none)" : " (" + ownF.name() + ")") + ".");
+        info.add("&7Light gray = unclaimed. Other colors = other");
+        info.add("factions - hover any chunk to see whose it is.");
+        inv.setItem(45, backItem(Panel.CLAIMS));
+        inv.setItem(49, item(Material.PAPER, "&eClaim Map", info, null));
+        inv.setItem(53, closeItem());
+    }
+
+    private ItemStack mapCellItem(ClaimMap.Cell cell, UUID ownId, List<UUID> others) {
+        Material material = switch (cell.kind(ownId)) {
+            case OWN -> Material.LIME_WOOL;
+            case UNCLAIMED -> Material.LIGHT_GRAY_WOOL;
+            case OTHER -> MAP_PALETTE[Math.floorMod(others.indexOf(cell.ownerId()), MAP_PALETTE.length)];
+        };
+        ClaimMap.Coord coord = cell.coord();
+        List<String> lore = new ArrayList<>();
+        lore.add("Chunk: &f" + coord.cx() + ", " + coord.cz());
+        lore.add("Blocks: &f" + coord.blockX() + ", " + coord.blockZ() + " to "
+                + (coord.blockX() + 15) + ", " + (coord.blockZ() + 15));
+        lore.add(cell.ownerName() == null ? "Owner: &funclaimed wilderness"
+                : "Owner: &f" + cell.ownerName());
+        if (cell.center()) {
+            lore.add("&eYour position - the center of this map.");
+        }
+        lore.add("&8North is up on this map.");
+        String name = cell.center() ? "&eYou are here"
+                : cell.ownerName() == null ? "&7Unclaimed" : "&f" + cell.ownerName();
+        return item(material, name, lore, null);
     }
 
     // ------------------------------------------------------------------

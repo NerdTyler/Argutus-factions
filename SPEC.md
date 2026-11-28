@@ -1446,16 +1446,22 @@ existing number it bends, it does not ship.
   `PopulationTiers`: Hamlet 5 / Town 10 / City 20 citizens) — the
   same ladder that already gates desks, claim allowance and NPC
   companies, so a tradition slot is one more reason to want citizens.
-- **Pure-player factions are not punished for having no citizens:**
-  slot unlocks read `max(citizen tier, member-count tier)` — the
-  member headcount is run through the same 5/10/20 thresholds. A
-  12-player faction with zero citizens holds 2 slots. (Design
-  default; Open Question 2.)
-- **A possible 4th "legacy" slot** — earned by a defining feat
+- **One people, one count:** the tier population for slot
+  unlocks is the faction's PLAYER MEMBERS + CITIZENS COUNTED
+  TOGETHER — the combined headcount is read against the same
+  §16.3 ladder (5 / 10 / 20). A 12-player faction with zero
+  citizens holds 2 slots; a 4-player faction with 6 citizens
+  is a Town of 10 and holds 2 slots. (Tyler's ruling R35,
+  closing ruling 2026-11-27 20:53 EST: "why not count both
+  players and npcs together" — this SUPERSEDES the Pass 1
+  `max(citizen tier, member-count tier)` reading, adopted
+  20:52 and replaced 20:53 the same evening.)
+- **A 4th "legacy" slot** — earned by a defining feat
   (win a declared war, raise a cathedral-tier temple, reach the top
-  PrestigeMath band) — is specced as config-gated OFF
-  (`traditions.legacy-slot-enabled: false`) pending Tyler's call
-  (Open Question 1). The shipped default is **3, hard**.
+  PrestigeMath band) — SHIPS ENABLED (Tyler's ruling R34,
+  2026-11-27): `traditions.legacy-slot-enabled: true`. The tier
+  slots are 3; the legacy slot is the fourth, and it is only ever
+  feat-earned, never tier-granted.
 - Slots are ceilings, not entitlements: an unfilled slot is just a
   faction that hasn't become anything else yet. Losing a tier
   (citizens die, members leave) does NOT strip a held tradition —
@@ -1469,7 +1475,10 @@ existing number it bends, it does not ship.
 **Founding pick (slot 1 only).** At faction creation, after the
 government pick in the informed pick menu, the founder picks ONE
 tradition from those whose GATE the founding faction already meets
-(government, composition, state faith — gates below). A tradition
+(government, composition, state faith — gates below). Meeting the
+gate is the whole requirement: there is NO minimum faction age
+beyond it (Tyler's ruling R36, 2026-11-27) — a faction founded
+this morning that somehow meets a gate may pick it. A tradition
 whose gate is a DEED (Seafaring, Road Wardens, Master Masons…) can
 never be a founding pick: a faction founded this morning has not
 run a port for thirty days, whatever its founder clicks. The pick
@@ -1514,8 +1523,17 @@ rows; TENET_BOUND (Theocracy — the state faith's tenets gate which
 traditions may be taken at all, see matrix); OATH_RENEGOTIATION
 (Feudal — taking a tradition is an oath-term, ledgered as such);
 CUSTOM (Warband — the leader announces it at muster; flavor, same
-effect); NONE (Anarchist — consensus vote, because nothing binds
-but agreement is still recorded).
+effect); CONSENSUS (Anarchist — the general-assembly model,
+R40, Tyler-confirmed 2026-11-27 20:53 EST: "do it like that";
+Gord's design under Tyler's delegation earlier that evening,
+from real-world anarchist practice: NO leader decree exists, because
+there is no authority who can pick for the commune. Any member
+or citizen may PROPOSE a tradition; it is adopted only by
+CONSENSUS of the faction's members/citizens. A failed consensus
+changes nothing — the faction simply does not take the
+tradition — and replacement follows the same road: proposed,
+consented, or nothing. The agreement is recorded like every
+other government's act; only the decider differs).
 
 ### Replacement — rare, costly, and it can shake the state
 
@@ -1533,15 +1551,22 @@ but agreement is still recorded).
   swapped early is a policy change; a founding tradition repudiated
   is a people asking who they are now, and the politics engine
   gets a say.
-- **What replacement does NOT do:** it never writes to Crown
-  legitimacy. Crown's rule is absolute — no API path adds or
-  removes legitimacy outside its event ledger (Crown SPEC §C4,
-  tested invariant) — so a tradition change is a Factions-internal
-  event (FactionEvents line + GAZETTE line + CrisisMath input),
-  and Crown reads nothing from this system. If Tyler wants a
-  legitimacy cost for repudiating a founding tradition, it must
-  enter through Crown's own ledger as a Crown event type
-  (Open Question 4).
+- **What replacement ALSO does (R37 — Tyler-confirmed
+  2026-11-27 20:53 EST: "yes both"; first decided by Gord
+  under Tyler's delegation earlier that evening):**
+  repudiating a FOUNDING
+  tradition (or one held ≥ 90 days) appends an event to Crown's
+  legitimacy ledger — through Crown's own event path, as a
+  NEGATIVE triumph-class event (`TRADITION_REPUDIATED`, priced
+  in Crown's config; Crown SPEC §C4 carries the class). Crown's
+  rule stays absolute — no API path adds or removes legitimacy
+  outside its event ledger (tested invariant) — and it is
+  respected exactly: the ledger is Crown's, the price is
+  Crown's; this system only files the fact, as tournaments and
+  great projects already do. The CrisisMath input above stands
+  IN ADDITION: the people ask who they are, and the crown's
+  standing hears about it. An ordinary young-tradition swap
+  stays Factions-internal (FactionEvents + GAZETTE lines only).
 
 ### The traditions — 16
 
@@ -1601,7 +1626,8 @@ composition. This gate deliberately reads the base-race field, NOT
 the effective race: a Cursed Treant is Vampire to the composition
 function and does NOT count here (he counts toward Night Worship
 instead — one person, two inheritances, each system reads its own;
-the asymmetry is designed, Open Question 5). Founding-eligible.
+the asymmetry is designed, and KEPT by Tyler's ruling R38).
+Founding-eligible.
 *Effect:* Verdant Presence radius +4 in own land (extends the
 Treant homeland-synergy row: 8 → 12 by synergy, → 16 with this
 tradition); crop yield in own land +5% (yield pool, capped).
@@ -1826,17 +1852,19 @@ owns ship bills).
   `tradition-cooldown-until` per slot. Pure logic in
   `TraditionMath` (slot count, gate evaluation, deed thresholds,
   decision rules, pool routing + sub-cap) with unit tests, house
-  pattern.
+  pattern. Per-faction visibility choice (R39, below) persists as
+  `traditions-visibility: PUBLIC | HIDDEN` on the faction record.
 - **Config block `traditions.*`:** slot tier thresholds (reuse of
   §16.3 values by reference, not duplication), deed thresholds as
   listed, replace-cost 500, replace cooldown 30d, availability
   lapse 90d, identity-crisis held-days 90, pool-subcap 10, radius
-  cap ×3, legacy-slot-enabled false. **Every number is a DESIGN
+  cap ×3, legacy-slot-enabled true (R34). **Every number is a DESIGN
   DEFAULT awaiting Tyler / the closing balance audit.**
 - **Interface Law:** the /f hub gains a **Traditions panel** —
   held traditions with flavor + live effect lines, progress bars
-  toward every earnable tradition (progress is the faction's own;
-  see Open Question 6 for others'), available traditions awaiting
+  toward every earnable tradition (progress is the faction's own,
+  always private; what OTHERS see of held traditions follows the
+  faction's visibility choice, R39 below), available traditions awaiting
   decision with the government's decision-rule prompt, and the
   replacement flow with its cost and crisis warning shown BEFORE
   confirm. The founding flow's informed pick menu gains the
@@ -1845,39 +1873,101 @@ owns ship bills).
   tab completion; **admin/RCON in addition:** `/f admin tradition
   status | grant | revoke <faction> …`. Controller parity rides
   the GUI side, as everywhere.
+- **Visibility (Tyler's ruling R39, 2026-11-27):** whether a
+  faction's HELD traditions are public is the FACTION'S OWN
+  choice — `traditions-visibility: PUBLIC | HIDDEN` (leader-set,
+  DESIGN DEFAULT PUBLIC). PUBLIC: held traditions show to anyone
+  in `/f info`, identity worn openly like heraldry. HIDDEN: held
+  traditions show only to the faction's own members; an outsider
+  reads them only through espionage access (the Phase 9 espionage
+  read — a hidden tradition is intel, and stealing the knowledge
+  of it is an espionage product). Deed PROGRESS is private to the
+  faction under either setting.
 
-### OPEN QUESTIONS for Tyler
+### OPEN QUESTIONS — RULING PASS 1 (Tyler, 2026-11-27)
 
-1. **Slot count:** 3 by tier as specced, or open the 4th "legacy"
-   slot (config-gated OFF above) for a defining feat — and if so,
-   which feat list?
-2. **Pure-player factions:** slot unlocks read `max(citizen tier,
-   member-count tier)` so a citizen-less player faction isn't
-   stuck at 1 slot. Right call, or should traditions deliberately
-   require citizens past the founding slot?
-3. **Founding pick breadth:** the founding pick may take any
-   tradition whose GATE is met at creation (Iron Discipline for a
-   founding Junta, Night Worship for a founding vampire faction).
-   Should the marquee gated traditions also carry a minimum
-   faction age, or is meeting the gate at founding enough?
-4. **Legitimacy and repudiation:** replacing a founding tradition
-   triggers the Factions crisis runtime only (specced). Should it
-   ALSO enter Crown's event ledger as a Crown-side event (the
-   only lawful way legitimacy could ever feel it)?
-5. **The designed asymmetry:** Rooted Groves reads BASE-race
-   Treant share (Cursed Treants don't count — they're Vampire to
-   the composition function), while Night Worship reads EFFECTIVE
-   vampire share (they do). One person, counted by two systems
-   two ways. Confirm that's the intent.
-6. **Visibility:** held traditions are public (shown to anyone in
-   `/f info` — identity worn openly, like heraldry); deed PROGRESS
-   toward earning is private to the faction. Confirm, or should
-   held traditions be espionage-gated knowledge?
-7. **Anarchist factions:** specced as mechanically identical
-   (consensus vote to take/replace, same effects). Any special
-   casing wanted, or is "the association just IS its traditions"
-   the right flavor?
-8. **Deed thresholds under the handicap block:** NPC factions
-   accrue deed progress at the Phase 9 handicapped cadence as
-   specced — meaning an NPC faction earns Seafaring meaningfully
-   slower than a player faction running the same port. Intended?
+All eight questions were resolved in Ruling Pass 1 (2026-11-27
+20:46 EST) and the chapter amended to match. Nothing here
+remains open. The CLOSING RULINGS (same evening, 20:53 EST)
+then superseded R35 and confirmed R36, R37 and R40 — the
+items below carry both wordings where they differ.
+
+1. **Slot count — RESOLVED (R34):** the 4th "legacy" slot is
+   ON — it ships enabled, feat-earned (Slots section amended).
+2. **Pure-player factions — RESOLVED-SUPERSEDED (R35):**
+   Pass 1 (20:52) adopted the explained draft — slot unlocks
+   read `max(citizen tier, member-count tier)`. Tyler's
+   closing ruling (20:53) REPLACED it: "why not count both
+   players and npcs together" — the tier population is
+   PLAYER MEMBERS + CITIZENS COUNTED TOGETHER against the
+   §16.3 ladder (Slots section amended).
+3. **Founding pick breadth — RESOLVED (R36,
+   Tyler-confirmed 2026-11-27 20:53 EST: "yeah, makes
+   sense"; explained in Pass 1):** the
+   GATE is the requirement — no minimum faction age beyond
+   meeting it (Acquisition section amended).
+4. **Legitimacy and repudiation — RESOLVED (R37,
+   Tyler-confirmed 2026-11-27 20:53 EST: "yes both"; first
+   decided by Gord under Tyler's delegation):** YES — repudiating a
+   founding tradition appends a Crown legitimacy ledger event
+   through Crown's own event path (`TRADITION_REPUDIATED`,
+   negative triumph-class, priced in Crown's config), IN
+   ADDITION to the crisis-runtime input (Replacement section
+   and Crown §C4 amended).
+5. **The designed asymmetry — RESOLVED (R38):** KEPT — Rooted
+   Groves reads base-race Treant share, Night Worship reads
+   effective vampire share, exactly as designed.
+6. **Visibility — RESOLVED (R39):** a PER-FACTION CHOICE —
+   public, or hidden behind espionage (Interface Law section
+   amended).
+7. **Anarchist factions — RESOLVED (R40, Tyler-confirmed
+   2026-11-27 20:53 EST: "do it like that"; Gord's design
+   under Tyler's delegation, from real-world anarchist
+   practice):**
+   NO leader decree — traditions are proposed by any member or
+   citizen and adopted by CONSENSUS in general assembly;
+   replacement likewise; a failed consensus changes nothing
+   (Decision rules amended).
+8. **Deed thresholds under the handicap block — RESOLVED
+   (R41):** CONFIRMED — NPC factions earn deed-locked
+   traditions at the handicapped 0.7× cadence; the handicap
+   applies to culture too.
+
+## CLAIM VIEWER — implementation (v1.5.1 / 1.5.1-hybrid1, built 2026-11-27, both variants)
+
+Ordered by Tyler from live play 2026-11-27 21:20 EST ("do it"): players
+could not see who owned the land around them. The viewer reads the SAME
+claim state Crown's BlueMap political layer renders — each Faction's
+claims() set of `world:cx:cz` chunk keys, indexed by owner
+(ClaimMap.ownerIndex). No forked claim state, no second claims file.
+Scope is FACTION land only (company claims are a separate store and are
+not shown).
+
+Surfaces (Interface Law — full parity, one derivation in logic/ClaimMap):
+
+- **GUI chunk map** (hub → Claims → Chunk Map; the factionless hub also
+  carries it as "Scout the Land"): a north-up chunk grid centered on the
+  player's chunk in a 54-slot panel — lime wool = the viewer's faction,
+  light gray = unclaimed, a stable palette color per other faction
+  (deterministic order shared with the text symbols). Every cell's lore
+  names the owner (or "unclaimed wilderness"), the chunk coords, the
+  block range, and states that north is up; the center cell is marked
+  "You are here". The bottom-row info item repeats the centering,
+  orientation and color legend.
+- **/f map**: the same window as ASCII in chat — `+` the viewer's
+  position (legend names that chunk's owner), `#` own faction, one
+  letter per other faction (first free letter of its name), `.`
+  unclaimed — followed by a legend caption naming every symbol.
+- **Claims list**: the GUI Claims list panel (pre-existing, paginated)
+  and **/f claims** now print the same labelled data — world, chunk
+  coords in the store's native units, derived block range and center,
+  claim date and fief lord where present (previously /f claims printed
+  raw keys).
+
+Window: `land.map-half-width` (default 4) × `land.map-half-height`
+(default 2) chunks around the viewer — a 9×5 window, clamped to the
+GUI grid; text and GUI always agree. Permissions: the map is open to
+faction members and the factionless alike (scouting is the use case);
+the claims list remains the viewer's own faction only (a factionless
+player gets the clean "not in a faction" answer). No new admin surface
+was needed.

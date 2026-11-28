@@ -5,11 +5,13 @@ import com.argutus.factions.FactionManager;
 import com.argutus.factions.gov.GovernmentModule;
 import com.argutus.factions.gov.MonarchyModule;
 import com.argutus.factions.gov.RepublicModule;
+import com.argutus.factions.logic.ClaimMap;
 import com.argutus.factions.model.Faction;
 import com.argutus.factions.model.Rank;
 import com.argutus.factions.model.Relation;
 import com.argutus.factions.model.Vote;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -17,9 +19,11 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 
+import java.text.SimpleDateFormat;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -126,6 +130,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             case "claim" -> claim(player);
             case "unclaim" -> unclaim(player);
             case "claims" -> claims(player);
+            case "map" -> map(player);
             case "home" -> home(player);
             case "sethome" -> sethome(player);
             case "desc" -> desc(player, args);
@@ -185,6 +190,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 "&e/f invite <player> &7/ &eaccept &7/ &edeny   &e/f join <faction> &7(open factions)",
                 "&e/f leave &7/ &ekick <player> &7/ &epromote &7/ &edemote <player>",
                 "&e/f claim &7/ &eunclaim &7/ &eclaims &7/ &ehome &7/ &esethome",
+                "&e/f map &7- chunk map around you (north-up; also in the GUI: Claims > Chunk Map)",
                 "&e/f tax &7- your projected weekly levy   &e/f settax <pct>",
                 "&e/f deposit <amt> &7/ &ewithdraw <amt> &7/ &ebalance &7- treasury",
                 "&e/f gov <government> &7- change government (500, 7d cooldown)",
@@ -827,6 +833,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         }
     }
 
+    /** /f claims: the faction's claims as labelled coordinates - the same data as the GUI claims list. */
     private void claims(Player player) {
         if (needFaction(player)) {
             return;
@@ -834,9 +841,77 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         Faction f = own(player);
         m().msg(player, "Claims: " + f.claimCount() + "/" + m().claimLimit(f)
                 + " - upkeep " + FactionManager.money(m().upkeepFor(f)) + "/day");
-        for (String claim : f.claims()) {
-            player.sendMessage(FactionManager.color("&7 - " + claim));
+        if (f.claimCount() == 0) {
+            m().msg(player, "&7No claims yet - claim a chunk with /f claim.");
+            return;
         }
+        SimpleDateFormat date = new SimpleDateFormat("yyyy-MM-dd");
+        for (ClaimMap.Coord c : ClaimMap.parseAll(f.claims())) {
+            StringBuilder line = new StringBuilder("&7 - " + ClaimMap.claimLine(c));
+            Long when = f.claimTimes().get(c.key());
+            if (when != null) {
+                line.append(" &8(claimed ").append(date.format(new Date(when))).append(")");
+            }
+            UUID lord = f.claimLords().get(c.key());
+            if (lord != null) {
+                line.append(" &8(fief of ").append(FactionManager.nameOf(lord)).append(")");
+            }
+            player.sendMessage(FactionManager.color(line.toString()));
+        }
+    }
+
+    /**
+     * /f map: ASCII chunk map around the player - same window, orientation
+     * and claim data as the GUI Claim Map panel, with a legend. Open to
+     * everyone, the factionless included (scouting). All derivation lives
+     * in ClaimMap; this is rendering only.
+     */
+    private void map(Player player) {
+        Location loc = player.getLocation();
+        String world = loc.getWorld().getName();
+        int ccx = loc.getBlockX() >> 4;
+        int ccz = loc.getBlockZ() >> 4;
+        int halfW = ClaimMap.clampHalfWidth(plugin.getConfig().getInt("land.map-half-width", 4));
+        int halfH = ClaimMap.clampHalfHeight(plugin.getConfig().getInt("land.map-half-height", 2));
+        Faction ownF = own(player);
+        UUID ownId = ownF == null ? null : ownF.id();
+        Map<UUID, String> names = new HashMap<>();
+        Map<UUID, java.util.Collection<String>> claimsByFaction = new HashMap<>();
+        for (Faction f : m().factions().values()) {
+            names.put(f.id(), f.name());
+            claimsByFaction.put(f.id(), f.claims());
+        }
+        List<List<ClaimMap.Cell>> grid = ClaimMap.grid(world, ccx, ccz, halfW, halfH,
+                ClaimMap.ownerIndex(claimsByFaction), names);
+        List<UUID> others = ClaimMap.otherFactions(grid, ownId, names);
+        Map<UUID, Character> symbols = ClaimMap.symbols(others, names);
+        List<String> chatColors = List.of("&b", "&c", "&d", "&6", "&3", "&5", "&2", "&9");
+        Map<Character, String> symbolColor = new HashMap<>();
+        symbolColor.put(ClaimMap.CENTER_SYMBOL, "&e");
+        symbolColor.put(ClaimMap.OWN_SYMBOL, "&a");
+        symbolColor.put(ClaimMap.UNCLAIMED_SYMBOL, "&7");
+        for (int i = 0; i < others.size(); i++) {
+            Character sym = symbols.get(others.get(i));
+            if (sym != null) {
+                symbolColor.put(sym, chatColors.get(i % chatColors.size()));
+            }
+        }
+        m().msg(player, "&6Claim map &7- " + world + ", centered on chunk (" + ccx + ", " + ccz + "). North is up.");
+        for (List<ClaimMap.Cell> row : grid) {
+            StringBuilder sb = new StringBuilder();
+            for (ClaimMap.Cell cell : row) {
+                char sym = cell.center() ? ClaimMap.CENTER_SYMBOL
+                        : cell.ownerId() == null ? ClaimMap.UNCLAIMED_SYMBOL
+                        : cell.ownerId().equals(ownId) ? ClaimMap.OWN_SYMBOL
+                        : symbols.getOrDefault(cell.ownerId(), '?');
+                sb.append(symbolColor.getOrDefault(sym, "&f")).append(sym);
+            }
+            player.sendMessage(FactionManager.color(sb.toString()));
+        }
+        for (ClaimMap.LegendEntry e : ClaimMap.legend(grid, ownId, names, symbols)) {
+            m().msg(player, symbolColor.getOrDefault(e.symbol(), "&f") + e.symbol() + " &7= " + e.label());
+        }
+        m().msg(player, "&7GUI version: /f, then Claims > Chunk Map.");
     }
 
     private void home(Player player) {
@@ -2299,7 +2374,7 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         List<String> out = new ArrayList<>();
         if (args.length == 1) {
             for (String s : List.of("menu", "gui", "help", "create", "disband", "info", "list", "invite", "accept", "deny",
-                    "join", "leave", "kick", "promote", "demote", "claim", "unclaim", "claims", "home",
+                    "join", "leave", "kick", "promote", "demote", "claim", "unclaim", "claims", "map", "home",
                     "sethome", "desc", "rename", "open", "close", "tax", "settax", "deposit", "withdraw",
                     "balance", "gov", "title", "chat", "ally", "truce", "neutral", "war", "peace", "vote",
                     "elect", "challenge", "crown", "doctrine", "coup", "revolt", "exile", "pardon", "spy",
