@@ -23,6 +23,13 @@ public final class MusterMath {
     public static int expectedDefenders(int postedSoldiers, int postedCitizenSoldiers) {
         return Math.max(0, postedSoldiers) + Math.max(0, postedCitizenSoldiers);
     }
+    /** Iron Discipline tradition: garrison expected-defenders multiplier for holders (TraditionMath.effectSummary). */
+    public static final double IRON_DISCIPLINE_DEFENDER_MULTIPLIER = 1.1;
+    /** Expected defenders with the Iron Discipline tradition multiplier applied at the computation site. */
+    public static double expectedDefendersScaled(int postedSoldiers, int postedCitizenSoldiers, boolean ironDiscipline) {
+        double base = expectedDefenders(postedSoldiers, postedCitizenSoldiers);
+        return ironDiscipline ? base * IRON_DISCIPLINE_DEFENDER_MULTIPLIER : base;
+    }
     /** Morale: starts full, arrears and casualties drag it down, answered musters restore it. */
     public static double morale(double arrearsTotal, double dailyPayTotal, int casualties, int mustersAnswered, int mustersCalled) {
         double m = 1.0 - Math.min(0.5, dailyPayTotal <= 0 ? 0 : arrearsTotal / dailyPayTotal * 0.1) - Math.min(0.3, casualties * 0.02);

@@ -115,15 +115,41 @@ public final class MechanicsListener implements Listener {
                 bonus += xp * factor;
             }
         }
+        // Audit fix E-2: traditions are a fourth additive source in the XP pool
+        // (Archivists +5 pts, sub-capped by traditionPoolPoints) - composed here
+        // like every other consumer composes its pool, then the global cap binds.
+        bonus = com.argutus.factions.logic.TraditionMath.composeXpBonus(bonus,
+                manager.traditionPoolPoints(f, "xp"));
         bonus = com.argutus.factions.logic.StackingCaps.capXpBonus(bonus);
         if (bonus != 0.0) {
             event.setAmount((int) Math.round(event.getAmount() * (1.0 + bonus)));
         }
     }
 
-    /** Warband: +10% melee damage in enemy/neutral territory. */
+    /** Does the Warband melee bonus apply for an attacker of faction f at the victim's location? */
+    private boolean warbandMeleeQualifies(FactionManager manager, Faction f, Location victimLoc) {
+        Faction owner = manager.claimOwnerAt(victimLoc);
+        boolean qualifies = owner == null
+                || (!owner.id().equals(f.id()) && manager.relationBetween(f, owner) != Relation.ALLY);
+        // Kinship Warband synergy: an ethnostate warband's melee bonus also applies in its OWN land.
+        if (!qualifies && owner != null && owner.id().equals(f.id())
+                && manager.compositionOf(f) == com.argutus.factions.model.CompositionStatus.ETHNOSTATE) {
+            qualifies = true;
+        }
+        return qualifies;
+    }
+
+    /**
+     * Warband: +10% melee damage in enemy/neutral territory. PvE only here -
+     * audit fix E-1: against PLAYER victims the Warband bonus is composed
+     * under the global PvP cap in onDamageModifiers instead of multiplying
+     * outside it in this second handler.
+     */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onMelee(EntityDamageByEntityEvent event) {
+        if (event.getEntity() instanceof Player) {
+            return; // PvP: handled (capped) in onDamageModifiers
+        }
         if (!(event.getDamager() instanceof Player attacker)) {
             return;
         }
@@ -137,20 +163,7 @@ public final class MechanicsListener implements Listener {
             return;
         }
         // Territory is judged at the victim's location.
-        Player temp = null;
-        if (event.getEntity() instanceof Player p) {
-            temp = p;
-        }
-        Location loc = temp != null ? temp.getLocation() : event.getEntity().getLocation();
-        Faction owner = manager.claimOwnerAt(loc);
-        boolean qualifies = owner == null
-                || (!owner.id().equals(f.id()) && manager.relationBetween(f, owner) != Relation.ALLY);
-        // Kinship Warband synergy: an ethnostate warband's melee bonus also applies in its OWN land.
-        if (!qualifies && owner != null && owner.id().equals(f.id())
-                && manager.compositionOf(f) == com.argutus.factions.model.CompositionStatus.ETHNOSTATE) {
-            qualifies = true;
-        }
-        if (!qualifies) {
+        if (!warbandMeleeQualifies(manager, f, event.getEntity().getLocation())) {
             return;
         }
         if (manager.govOf(f) instanceof WarbandModule warband) {
@@ -171,8 +184,11 @@ public final class MechanicsListener implements Listener {
      * Phase 2/3 damage modifiers: Theocracy +25% vs undead, Cursed Theocracy +25%
      * vs living mobs, Orc homeland melee, Militarist/Scholarly doctrine PvP pair,
      * Junta garrison defence, and the Cursed smite vulnerability (+15% taken from
-     * normal-Theocracy members, outside the PvP cap). PvP attack bonuses are
-     * funnelled through the global +15% cap (StackingCaps).
+     * normal-Theocracy members). Audit fix E-1: EVERY attacker-side PvP bonus
+     * (doctrine, Warband melee, Orc homeland, smite vulnerability) is composed
+     * into ONE quantity capped at +15% total (StackingCaps.pvpMultiplier);
+     * PvE terms (smite vs undead / curse vs living mobs, Orc homeland vs mobs,
+     * Warband melee vs mobs) stay spec-exempt and multiply freely.
      */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onDamageModifiers(EntityDamageByEntityEvent event) {
@@ -193,10 +209,11 @@ public final class MechanicsListener implements Listener {
         double multiplier = 1.0;
 
         if (manager.buffsActive(attackerFaction)) {
-            // Theocracy faith damage.
-            if ("theocracy".equals(attackerFaction.governmentId())) {
+            // Theocracy faith damage (PvE only: victims here are never players -
+            // the smite/curse terms name undead / living MOBS; spec-exempt).
+            if (!victimIsPlayer && "theocracy".equals(attackerFaction.governmentId())) {
                 if (manager.isCursed(attackerFaction)) {
-                    if (!victimIsPlayer && victim instanceof org.bukkit.entity.LivingEntity
+                    if (victim instanceof org.bukkit.entity.LivingEntity
                             && !UNDEAD.contains(victim.getType())) {
                         multiplier *= 1.25; // curse the living
                     }
@@ -204,15 +221,18 @@ public final class MechanicsListener implements Listener {
                     multiplier *= 1.25; // smite the undead
                 }
             }
-            // Orc homeland synergy: +5% melee in own land at full strength.
-            String race = manager.racesHook().raceIdOf(attacker.getUniqueId());
-            if ("orc".equals(race)) {
-                Faction owner = manager.claimOwnerAt(victim.getLocation());
-                if (owner != null && owner.id().equals(attackerFaction.id())) {
-                    double strength = com.argutus.factions.logic.HomelandSynergy.strengthFor(
-                            manager.compositionOf(attackerFaction), attackerFaction.compositionRace(), race);
-                    multiplier *= 1.0 + com.argutus.factions.logic.HomelandSynergy.scaled(
-                            com.argutus.factions.logic.HomelandSynergy.ORC_MELEE_BONUS, strength);
+            // Orc homeland synergy vs MOBS: PvE, spec-exempt, multiplies freely.
+            // (Against players the same bonus is composed under the PvP cap below.)
+            if (!victimIsPlayer) {
+                String race = manager.racesHook().raceIdOf(attacker.getUniqueId());
+                if ("orc".equals(race)) {
+                    Faction owner = manager.claimOwnerAt(victim.getLocation());
+                    if (owner != null && owner.id().equals(attackerFaction.id())) {
+                        double strength = com.argutus.factions.logic.HomelandSynergy.strengthFor(
+                                manager.compositionOf(attackerFaction), attackerFaction.compositionRace(), race);
+                        multiplier *= 1.0 + com.argutus.factions.logic.HomelandSynergy.scaled(
+                                com.argutus.factions.logic.HomelandSynergy.ORC_MELEE_BONUS, strength);
+                    }
                 }
             }
         }
@@ -222,15 +242,39 @@ public final class MechanicsListener implements Listener {
             Faction victimFaction = manager.factionOf(victimPlayer.getUniqueId());
             Faction owner = manager.claimOwnerAt(victimPlayer.getLocation());
             boolean enemyOrNeutral = owner == null || !owner.id().equals(attackerFaction.id());
-            // Doctrine PvP pair + the global PvP attack cap.
-            double pvpBonus = 0.0;
+            // Audit fix E-1: compose EVERY attacker-side PvP bonus source into
+            // the one capped quantity - the total can never exceed +15%.
+            java.util.List<Double> pvpBonuses = new java.util.ArrayList<>();
+            // Doctrine PvP pair.
             if (enemyOrNeutral) {
-                pvpBonus += com.argutus.factions.logic.DoctrineEffects.pvpDamageBonus(attackerFaction.doctrineId());
+                pvpBonuses.add(com.argutus.factions.logic.DoctrineEffects.pvpDamageBonus(attackerFaction.doctrineId()));
             } else if ("scholarly".equals(attackerFaction.doctrineId())) {
-                pvpBonus -= 0.05;
+                pvpBonuses.add(-0.05);
             }
-            pvpBonus = com.argutus.factions.logic.StackingCaps.capPvpDamageBonus(pvpBonus);
-            multiplier *= 1.0 + pvpBonus;
+            if (manager.buffsActive(attackerFaction)) {
+                // Warband melee (was a separate handler multiplying outside the cap).
+                if ("warband".equals(attackerFaction.governmentId())
+                        && warbandMeleeQualifies(manager, attackerFaction, victimPlayer.getLocation())
+                        && manager.govOf(attackerFaction) instanceof WarbandModule warband) {
+                    pvpBonuses.add(warband.meleeBonus());
+                }
+                // Orc homeland synergy in own land.
+                String race = manager.racesHook().raceIdOf(attacker.getUniqueId());
+                if ("orc".equals(race) && owner != null && owner.id().equals(attackerFaction.id())) {
+                    double strength = com.argutus.factions.logic.HomelandSynergy.strengthFor(
+                            manager.compositionOf(attackerFaction), attackerFaction.compositionRace(), race);
+                    pvpBonuses.add(com.argutus.factions.logic.HomelandSynergy.scaled(
+                            com.argutus.factions.logic.HomelandSynergy.ORC_MELEE_BONUS, strength));
+                }
+                // Smite vulnerability: the cursed take +15% from normal-Theocracy
+                // members - now INSIDE the cap like every other PvP source.
+                if (victimFaction != null && manager.isCursed(victimFaction)
+                        && "theocracy".equals(attackerFaction.governmentId()) && !manager.isCursed(attackerFaction)) {
+                    pvpBonuses.add(0.15);
+                }
+            }
+            multiplier *= com.argutus.factions.logic.StackingCaps.pvpMultiplier(
+                    pvpBonuses.stream().mapToDouble(Double::doubleValue).toArray());
             // Junta garrison: -10% PvP damage taken in own land (halved under peacetime decay).
             if (victimFaction != null && "junta".equals(victimFaction.governmentId())
                     && manager.buffsActive(victimFaction)
@@ -239,11 +283,6 @@ public final class MechanicsListener implements Listener {
                 double reduction = junta.garrisonReduction() * (manager.halvedBuffs(victimFaction) ? 0.5 : 1.0);
                 reduction = com.argutus.factions.logic.StackingCaps.capDamageReduction(reduction);
                 multiplier *= 1.0 - reduction;
-            }
-            // Smite vulnerability: the cursed take +15% from normal-Theocracy members (outside the caps).
-            if (victimFaction != null && manager.isCursed(victimFaction)
-                    && "theocracy".equals(attackerFaction.governmentId()) && !manager.isCursed(attackerFaction)) {
-                multiplier *= 1.15;
             }
         }
         if (multiplier != 1.0) {

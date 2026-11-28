@@ -168,7 +168,22 @@ public final class MilitaryRuntime {
         int posted = 0;
         for (Soldier s : f.military().soldiers().values())
             if (s.status() == Soldier.Status.ACTIVE && "GARRISON".equals(s.postingKind()) && claimKey.equals(s.postingTarget())) posted++;
-        return MusterMath.expectedDefenders(posted, 0); // citizen postings are NPCs-side records, added there
+        // Audit fix E-2: Iron Discipline holders get garrison expected-defenders
+        // x1.1, applied here at the computation site (was effectSummary-only).
+        boolean ironDiscipline = f.holdsTradition("iron_discipline");
+        return (int) Math.round(MusterMath.expectedDefendersScaled(posted, 0, ironDiscipline)); // citizen postings are NPCs-side records, added there
+    }
+
+    /**
+     * Audit fix E-2: command presence for a dispatched party, resolved from the
+     * party's persisted leader/officer flags via the LOCKED PresenceMath values
+     * (config military.presence.*, defaults +8/+4, hard cap +12). Was inert:
+     * the flags were recorded and persisted but never converted into the bonus.
+     */
+    public double presenceBonus(WarParty p) {
+        if (p == null) return 0.0;
+        return com.argutus.factions.logic.PresenceMath.presenceBonus(p.leaderPresent(), p.officerPresent(),
+                d("presence.leader-bonus", 0.08), d("presence.officer-bonus", 0.04), d("presence.hard-cap", 0.12));
     }
 
     // ---------------- musters & dispatch ----------------

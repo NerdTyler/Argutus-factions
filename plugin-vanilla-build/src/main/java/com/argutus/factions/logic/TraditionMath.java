@@ -231,6 +231,26 @@ public final class TraditionMath {
 
     // ------------------------------------------------------------ stacking discipline
 
+    // ------------------------------------------------------------ pool composition (audit fix E-2 wiring)
+    // Each capped-pool consumer composes its pool through exactly one of these
+    // helpers, fed by FactionManager.traditionPoolPoints (already sub-capped),
+    // so the tradition contribution binds identically in every consumer.
+
+    /** XP pool: base bonus fraction + tradition points as a fraction (5 pts = +0.05). */
+    public static double composeXpBonus(double baseFraction, double traditionPoints) {
+        return baseFraction + Math.max(0, traditionPoints) / 100.0;
+    }
+
+    /** Treasury collection pool: base bonus fraction + tradition fraction, then the collection cap. */
+    public static double composeCollectionBonus(double baseFraction, double traditionPoints, double collectionCap) {
+        return Math.min(collectionCap, baseFraction + Math.max(0, traditionPoints) / 100.0);
+    }
+
+    /** Espionage attack pool: base attack points + tradition points. */
+    public static int composeEspionageAttackPoints(int basePoints, double traditionPoints) {
+        return basePoints + (int) Math.round(Math.max(0, traditionPoints));
+    }
+
     /** Per-pool tradition sub-cap: traditions together add at most this many points to one capped pool. */
     public static double clampPoolContribution(double traditionPoints, double subcapPoints) {
         double cap = Math.max(0, subcapPoints);

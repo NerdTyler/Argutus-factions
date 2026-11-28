@@ -426,6 +426,11 @@ public final class PoliticsEngine {
                 points -= 10;
             }
         }
+        // Audit fix E-2: traditions compose into the espionage-attack pool here
+        // (Shadow Brokers +5 pts, sub-capped by traditionPoolPoints), exactly as
+        // the XP and treasury consumers compose their pools.
+        points = com.argutus.factions.logic.TraditionMath.composeEspionageAttackPoints(points,
+                manager.traditionPoolPoints(attacker, "espionage-attack"));
         return points;
     }
 

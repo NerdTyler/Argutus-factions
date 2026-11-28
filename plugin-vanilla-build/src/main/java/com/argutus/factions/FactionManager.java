@@ -1815,7 +1815,11 @@ public final class FactionManager {
                 if (compositionOf(f) == CompositionStatus.ETHNOSTATE) {
                     bonus += 0.10; // unity compliance
                 }
-                bonus = Math.min(bonus, CompositionMath.collectionBonusCap());
+                // Audit fix E-2: traditions compose into the treasury pool here
+                // (Seafaring +10 / Road Wardens +15 pts, sub-capped to +10 by
+                // traditionPoolPoints), then the +15% collection cap binds.
+                bonus = com.argutus.factions.logic.TraditionMath.composeCollectionBonus(bonus,
+                        traditionPoolPoints(f, "treasury"), CompositionMath.collectionBonusCap());
                 double credited = total * CompositionMath.taxCollectionFactor(compositionOf(f)) * (1.0 + bonus);
                 f.treasury().deposit(credited);
                 announce(f, "&eTaxes collected: " + money(total) + " from " + taxed

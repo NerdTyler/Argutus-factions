@@ -10,6 +10,11 @@ public final class PresenceMath {
         return Math.round(Math.max(0, Math.min(hardCap, b)) * 1000.0) / 1000.0;
     }
     public static double presenceBonus(boolean leaderPresent, int officersPresent) { return presenceBonus(leaderPresent, officersPresent, 0.08, 0.04, 0.12); }
+    /** Party-flag form: a WarParty persists leader/officer presence as booleans (one officer flag = the first officer). */
+    public static double presenceBonus(boolean leaderPresent, boolean officerPresent, double leaderBonus, double officerBonus, double hardCap) {
+        return presenceBonus(leaderPresent, officerPresent ? 1 : 0, leaderBonus, officerBonus, hardCap);
+    }
+    public static double presenceBonus(boolean leaderPresent, boolean officerPresent) { return presenceBonus(leaderPresent, officerPresent, 0.08, 0.04, 0.12); }
     /** Retreat threshold (morale fraction at which a party retreats) by doctrine/government. */
     public static double retreatThreshold(String doctrineOrGov) {
         String g = doctrineOrGov == null ? "" : doctrineOrGov.trim().toLowerCase();

@@ -65,8 +65,17 @@ public final class MilitaryHook {
         out.put("order", p.order().name()); out.put("roe", p.roe().name()); out.put("target", p.target());
         out.put("fieldCommander", p.fieldCommander()); out.put("members", List.copyOf(p.members()));
         out.put("leaderPresent", p.leaderPresent()); out.put("officerPresent", p.officerPresent());
+        // Audit fix E-2: dispatched-party resolution reads the command-presence
+        // bonus here, computed from the party's persisted flags (locked +8/+4/+12).
+        out.put("presenceBonus", manager.militaryRuntime().presenceBonus(p));
         out.put("dispatchedAt", p.dispatchedAt()); out.put("status", p.status());
         return out;
+    }
+    /** Command-presence bonus for one party, from its persisted flags (0 when the party is unknown). */
+    public double presenceBonus(UUID factionId, UUID partyId) {
+        Faction f = manager.byId(factionId); if (f == null) return 0.0;
+        for (WarParty p : f.military().parties()) if (p.id().equals(partyId)) return manager.militaryRuntime().presenceBonus(p);
+        return 0.0;
     }
     /** NPCs files the after-action report when a dispatched party returns (record only; no entities here). */
     public void fileAfterActionReport(UUID factionId, UUID partyId, int returned, int casualties, String result) {

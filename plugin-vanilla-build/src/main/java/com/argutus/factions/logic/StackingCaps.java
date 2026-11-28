@@ -23,6 +23,32 @@ public final class StackingCaps {
         return Math.max(-0.25, Math.min(PVP_DAMAGE_CAP, total));
     }
 
+    /**
+     * Audit fix E-1: compose EVERY attacker-side PvP bonus fraction (doctrine,
+     * Warband melee, homeland synergy, smite vulnerability, ...) into ONE
+     * quantity and cap the total. The result is the final PvP damage
+     * multiplier; no PvP source may multiply outside this composition.
+     */
+    public static double pvpMultiplier(double... bonusFractions) {
+        double total = 0.0;
+        for (double b : bonusFractions) {
+            total += b;
+        }
+        return 1.0 + capPvpDamageBonus(total);
+    }
+
+    /**
+     * PvE composition is spec-exempt from the PvP cap: factors multiply freely
+     * (e.g. Theocracy smite x1.25 vs undead x Orc homeland x1.05 = x1.3125).
+     */
+    public static double pveMultiplier(double... factors) {
+        double m = 1.0;
+        for (double f : factors) {
+            m *= f;
+        }
+        return m;
+    }
+
     /** Clamp a combined damage reduction to [0.0, 0.25]. */
     public static double capDamageReduction(double total) {
         return Math.max(0.0, Math.min(DAMAGE_REDUCTION_CAP, total));
