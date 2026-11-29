@@ -2093,3 +2093,16 @@ BUILD + TEST ONLY — staged jars at `staged-phase10/`, not deployed.
   dispatch after a passed vote declares nothing and says why.
 - Pure `logic/DiplomacyForm` (form/channel parsing, R61 predicate)
   is unit-tested.
+
+## Changelog — 1.6.2 / 1.6.2-hybrid1 (audit sweep, 2026-11-28)
+
+Audit-fix pass over ArgutusFactions (audit: ~/workspace/argutus-audit-2026-11-28.md). No locked numbers or government mechanics changed; the by-design faucets (runWeeklyTax credit exceeding withdrawals incl. Monarchy mintBonus and Ethnostate +10%, runOligarchyWeek treasury interest) are deliberate and untouched.
+
+- **HIGH-1 (hooks):** SkillsHook, FaithHook, NpcsHook (both latches: board + citizens), CrownHook, BlockadesHook, LettersHook and BlueMapHook converted to the proven ArgutusNPCs 1.4.2 discipline via a new shared `hook/HookResolution` classifier: transients (target absent / not yet enabled / manager null) NEVER latch and retry on next call; partial success never latches the missing remainder (SkillsHook skills/essentials halves resolve independently); FaithHook/LettersHook resolve their method sets all-or-nothing into locals before committing; only genuine reflective signature failures against an ENABLED target hard-cache, logged with a distinguishing "GENUINE failure" line. BlueMapHook's already-SAFE API-not-ready retry branch keeps its exact behaviour.
+- **MED-16:** RacesHook — plugin-absent / not-enabled are transient (no latch); `resolved` is set only after the `getRace` lookup succeeds; a lookup throw against an enabled Races is the genuine-failure path (manager nulled, distinctly logged).
+- **HIGH-4 (sibling):** every published Phase-10 API entry point in ArgutusFactions (registerDiscovery, setCharterActive, releaseClaimVeto, activeClaimVeto, registerWarDeclarationVeto, unregisterWarDeclarationVeto, warDeclarationVetoReason, traditionIdsOf, traditionsVisibleTo, recordTraditionProgress) now null-guards `manager` and degrades to 0/false/empty/no-op, matching ArgutusArtifacts/ArgutusJustice.
+- **LOW-5:** LettersHook.declarationBonus() now resolves lazily inside the accessor (HIGH-1 discipline) instead of reading an unresolved lettersPlugin field.
+- **LOW-8 (mitigation):** runWeeklyTax now saves after EACH faction's processing (incl. the Feudal branch), so a crash mid-run can only skew the faction in flight, not every faction processed before it. All other Vault legs were verified to already save promptly (see build report).
+- **MED-8:** FactionStore.save() is atomic — temp file in the same directory + ATOMIC_MOVE rename (with a non-atomic fallback). Daily stamps still persist in the same store file, unchanged.
+- **LOW-13:** the stale pre-hook 1.0.0 tree `plugin/` quarantined (renamed, README inside) — never build or push from it. NOTE: the GitHub sync record still lists the old `plugin/` paths from the previous snapshot; flagged for the record owner, not changed unilaterally.
+- Tests: new AuditSweep162Test (HookResolution classification + source-wiring guards). Full suites green on both variants.

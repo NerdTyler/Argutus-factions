@@ -23,6 +23,14 @@ import java.util.logging.Logger;
  * Used by: Technocracy (Council = top total Skills levels), civil wars (rebel
  * claims key off ArgutusCore set-homes). Per the Technocracy spec, if this
  * hook is unavailable the Council FREEZES as-is - callers must honour that.
+ *
+ * Audit sweep 1.6.2 (HIGH-1/MED-16): hook resolution discipline, following
+ * the proven ArgutusNPCs 1.4.2 RetryableHook pattern - TRANSIENT outcomes
+ * (target plugin absent, present but not yet enabled, or its manager still
+ * null) are NEVER latched and retry on the next call; a partial success
+ * never latches the missing remainder; only a GENUINE reflective signature
+ * failure against an ENABLED target hard-caches, logged as a genuine
+ * failure so it is distinguishable from a transient miss.
  */
 public final class SkillsHook {
 
@@ -34,6 +42,10 @@ public final class SkillsHook {
     private Method homesMethod;
     private Method homeBookViewMethod;
     private boolean resolved;
+    private boolean skillsResolved;
+    private boolean essentialsResolved;
+    private final boolean[] absentWarned = {false};
+    private final boolean[] notReadyWarned = {false};
 
     public SkillsHook(Logger logger) {
         this.logger = logger;
@@ -43,41 +55,69 @@ public final class SkillsHook {
         if (resolved) {
             return skillsModule != null || essentialsModule != null;
         }
-        resolved = true;
+        Plugin plugin = HookResolution.presentEnabled(logger, "ArgutusCore", "ArgutusCore",
+                absentWarned, notReadyWarned,
+                "Technocracy council frozen, civil-war home lookup off (will retry).",
+                "skills/essentials hook will retry.");
+        if (plugin == null) {
+            return false; // TRANSIENT - never latched
+        }
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCore");
-            if (plugin == null) {
-                logger.info("ArgutusCore not present - Technocracy council frozen, civil-war home lookup off.");
-                return false;
-            }
             Method modulesMethod = plugin.getClass().getMethod("modules");
             List<?> modules = (List<?>) modulesMethod.invoke(plugin);
+            if (modules == null) {
+                logger.fine("ArgutusCore modules() not ready yet - hook retries on next use.");
+                return false; // TRANSIENT manager-null equivalent
+            }
+            Object foundSkills = null;
+            Object foundEssentials = null;
             for (Object module : modules) {
                 String name = String.valueOf(module.getClass().getMethod("name").invoke(module));
                 if ("skills".equalsIgnoreCase(name)) {
-                    skillsModule = module;
+                    foundSkills = module;
                 } else if ("essentials".equalsIgnoreCase(name)) {
-                    essentialsModule = module;
+                    foundEssentials = module;
                 }
             }
-            if (skillsModule != null) {
+            // Partial success must NOT latch the missing remainder (HIGH-1):
+            // each half resolves (and latches) independently.
+            if (!skillsResolved && foundSkills != null) {
                 Class<?> skillClass = Class.forName("com.argutus.core.skills.Skill");
-                skillConstants = (Object[]) skillClass.getMethod("values").invoke(null);
-                levelOfMethod = skillsModule.getClass().getMethod("levelOf", UUID.class, skillClass);
+                Object[] constants = (Object[]) skillClass.getMethod("values").invoke(null);
+                Method levelOf = foundSkills.getClass().getMethod("levelOf", UUID.class, skillClass);
+                skillsModule = foundSkills;
+                skillConstants = constants;
+                levelOfMethod = levelOf;
+                skillsResolved = true;
                 logger.info("ArgutusCore Skills hooked (Technocracy council is live).");
-            } else {
-                logger.warning("ArgutusCore present but Skills module not enabled - Technocracy council frozen.");
             }
-            if (essentialsModule != null) {
-                homesMethod = essentialsModule.getClass().getMethod("homes");
-                Object book = homesMethod.invoke(essentialsModule);
-                if (book != null) {
-                    homeBookViewMethod = book.getClass().getMethod("view");
+            if (!essentialsResolved && foundEssentials != null) {
+                Method homes = foundEssentials.getClass().getMethod("homes");
+                Object book = homes.invoke(foundEssentials);
+                if (book == null) {
+                    logger.fine("ArgutusCore essentials homes book not ready yet - that half retries on next use.");
+                } else {
+                    Method view = book.getClass().getMethod("view");
+                    essentialsModule = foundEssentials;
+                    homesMethod = homes;
+                    homeBookViewMethod = view;
+                    essentialsResolved = true;
                 }
+            }
+            if (skillsResolved && essentialsResolved) {
+                resolved = true;
+            } else if (foundSkills == null && foundEssentials == null) {
+                // Core enabled but neither module is up yet: module set is
+                // still forming - transient, retry next call.
+                logger.fine("ArgutusCore enabled but skills/essentials modules not up yet - hook retries on next use.");
             }
             return skillsModule != null || essentialsModule != null;
         } catch (ReflectiveOperationException e) {
-            logger.warning("ArgutusCore hook failed (" + e.getMessage() + ").");
+            // GENUINE signature failure against an ENABLED ArgutusCore:
+            // hard-cache, distinctly logged (HIGH-1).
+            resolved = true;
+            logger.warning("ArgutusCore hook GENUINE failure against the enabled plugin (" + e.getMessage()
+                    + ") - signature mismatch cached; skills/essentials stay off until restart.");
             return false;
         }
     }

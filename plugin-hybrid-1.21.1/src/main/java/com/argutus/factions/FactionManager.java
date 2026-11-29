@@ -1777,6 +1777,10 @@ public final class FactionManager {
 
             if ("feudal".equals(f.governmentId())) {
                 runFeudalCollection(f, offlineActive);
+                // LOW-8 (1.6.2): persist this faction's ledger right after
+                // its Vault legs, so a crash mid-run cannot revert it while
+                // the Vault money stays moved.
+                save();
                 continue;
             }
 
@@ -1834,6 +1838,10 @@ public final class FactionManager {
                     && gov instanceof com.argutus.factions.gov.CollectiveModule collective) {
                 runCollectiveDividend(f, collective, now);
             }
+            // LOW-8 (1.6.2): per-faction save - the tax/dividend Vault legs
+            // above commit immediately; the ledger must reach disk before
+            // the next faction is processed, not only at the end of the run.
+            save();
         }
         snapshots.clear();
         save();

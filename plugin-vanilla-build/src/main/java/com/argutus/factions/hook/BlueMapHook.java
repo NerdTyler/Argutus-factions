@@ -20,6 +20,16 @@ import java.util.logging.Logger;
  *
  * If the BlueMap API shape differs or BlueMap is absent, the hook disables
  * itself with a single warning and the rest of the plugin is unaffected.
+ *
+ * Audit sweep 1.6.2 (HIGH-1/MED-16): hook resolution discipline, following
+ * the proven ArgutusNPCs 1.4.2 RetryableHook pattern - TRANSIENT outcomes
+ * (target plugin absent, present but not yet enabled, or its manager still
+ * null) are NEVER latched and retry on the next call; a partial success
+ * never latches the missing remainder; only a GENUINE reflective signature
+ * failure against an ENABLED target hard-caches, logged as a genuine
+ * failure so it is distinguishable from a transient miss.
+ * The API-not-ready branch below was already SAFE (it un-latches and
+ * retries) and keeps exactly that behaviour.
  */
 public final class BlueMapHook {
 
@@ -34,6 +44,8 @@ public final class BlueMapHook {
     private Constructor<?> markerSetCtor;
     private Constructor<?> poiMarkerCtor;
     private Constructor<?> vector3dCtor;
+    private final boolean[] absentWarned = {false};
+    private final boolean[] notReadyWarned = {false};
 
     public BlueMapHook(Logger logger) {
         this.logger = logger;
@@ -43,13 +55,14 @@ public final class BlueMapHook {
         if (resolved) {
             return ok;
         }
+        Plugin plugin = HookResolution.presentEnabled(logger, "BlueMap", "BlueMap",
+                absentWarned, notReadyWarned,
+                "claim overlay off (will retry).", "bluemap hook will retry.");
+        if (plugin == null) {
+            return false; // TRANSIENT - never latched
+        }
         resolved = true;
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("BlueMap");
-            if (plugin == null) {
-                logger.info("BlueMap not present - claim overlay off.");
-                return false;
-            }
             Class<?> apiClass = Class.forName("de.bluecolored.bluemap.api.BlueMapAPI");
             Method getInstance = apiClass.getMethod("getInstance");
             Object optional = getInstance.invoke(null);
@@ -76,7 +89,10 @@ public final class BlueMapHook {
             logger.info("BlueMap hooked - faction claim overlay live.");
             return true;
         } catch (ReflectiveOperationException e) {
-            logger.warning("BlueMap hook failed (" + e.getMessage() + ") - claim overlay off.");
+            // GENUINE signature failure against an ENABLED BlueMap:
+            // hard-cache (resolved stays set), distinctly logged.
+            logger.warning("BlueMap hook GENUINE failure against the enabled plugin (" + e.getMessage()
+                    + ") - signature mismatch cached; claim overlay off until restart.");
             ok = false;
             return false;
         }

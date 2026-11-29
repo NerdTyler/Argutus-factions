@@ -284,11 +284,34 @@ public final class FactionStore {
         yaml.set("meta.last-upkeep-date", manager.lastUpkeepDate());
         yaml.set("meta.last-tax-date", manager.lastTaxDate());
 
+        // MED-8 (audit sweep 1.6.2): atomic save - write a temp file in the
+        // same directory, then atomic-rename over the live file, so a crash
+        // or power loss mid-save can never corrupt the only copy of the
+        // dataset. The persisted daily stamps (meta.last-*-date) ride in
+        // this same file, unchanged.
         try {
-            yaml.save(file);
+            File parent = file.getAbsoluteFile().getParentFile();
+            if (parent != null) {
+                parent.mkdirs();
+            }
+            File tmp = new File(parent, file.getName() + ".tmp");
+            yaml.save(tmp);
+            try {
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException ex) {
             throw new IllegalStateException("Could not save " + file, ex);
         }
+    }
+
+    /** The live store file (exposed for the atomic-save unit test). */
+    public File file() {
+        return file;
     }
 
     private void saveConstitution(YamlConfiguration yaml, String base,

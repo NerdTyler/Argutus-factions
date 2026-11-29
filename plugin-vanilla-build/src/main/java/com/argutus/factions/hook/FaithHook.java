@@ -17,6 +17,14 @@ import java.util.logging.Logger;
  * available() is false and religious wars simply cannot be declared.
  * Optional v1 annexation probes (isHolySiteClaim / isCoReligionistMajorityClaim)
  * return null when ArgutusFaith does not implement them.
+ *
+ * Audit sweep 1.6.2 (HIGH-1/MED-16): hook resolution discipline, following
+ * the proven ArgutusNPCs 1.4.2 RetryableHook pattern - TRANSIENT outcomes
+ * (target plugin absent, present but not yet enabled, or its manager still
+ * null) are NEVER latched and retry on the next call; a partial success
+ * never latches the missing remainder; only a GENUINE reflective signature
+ * failure against an ENABLED target hard-caches, logged as a genuine
+ * failure so it is distinguishable from a transient miss.
  */
 public final class FaithHook {
 
@@ -25,29 +33,48 @@ public final class FaithHook {
     private Method stateFaithOf, majorityFaithOf, religiousCBs, applySettlement, isCultState, religionName;
     private Method holySiteClaim, coReligionistClaim;
     private boolean resolved;
+    private final boolean[] absentWarned = {false};
+    private final boolean[] notReadyWarned = {false};
 
     public FaithHook(Logger logger) { this.logger = logger; }
 
     private boolean resolve() {
         if (resolved) return faithPlugin != null;
-        resolved = true;
+        Plugin plugin = HookResolution.presentEnabled(logger, "ArgutusFaith", "ArgutusFaith",
+                absentWarned, notReadyWarned,
+                "religious wars unavailable (will retry).", "faith hook will retry.");
+        if (plugin == null) return false; // TRANSIENT - never latched
+        // All-or-nothing method set (HIGH-1): resolve into LOCALS first; a
+        // missing required method is a genuine failure against an enabled
+        // plugin and only THEN latches - a half-set method table is never
+        // committed.
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
-            if (plugin == null) { logger.info("ArgutusFaith not present - religious wars unavailable."); return false; }
             Class<?> c = plugin.getClass();
-            stateFaithOf = c.getMethod("stateFaithOf", UUID.class);
-            majorityFaithOf = c.getMethod("majorityFaithOf", UUID.class);
-            religiousCBs = c.getMethod("religiousCBs", UUID.class, UUID.class);
-            applySettlement = c.getMethod("applyReligiousSettlement", String.class, UUID.class, UUID.class, String.class);
-            try { isCultState = c.getMethod("isCultState", UUID.class); } catch (NoSuchMethodException ignored) {}
-            try { religionName = c.getMethod("religionName", String.class); } catch (NoSuchMethodException ignored) {}
-            holySiteClaim = findByName(c, "isHolySiteClaim");
-            coReligionistClaim = findByName(c, "isCoReligionistMajorityClaim");
+            Method mStateFaithOf = c.getMethod("stateFaithOf", UUID.class);
+            Method mMajorityFaithOf = c.getMethod("majorityFaithOf", UUID.class);
+            Method mReligiousCBs = c.getMethod("religiousCBs", UUID.class, UUID.class);
+            Method mApplySettlement = c.getMethod("applyReligiousSettlement", String.class, UUID.class, UUID.class, String.class);
+            Method mIsCultState = null, mReligionName = null;
+            try { mIsCultState = c.getMethod("isCultState", UUID.class); } catch (NoSuchMethodException ignored) {}
+            try { mReligionName = c.getMethod("religionName", String.class); } catch (NoSuchMethodException ignored) {}
+            Method mHolySiteClaim = findByName(c, "isHolySiteClaim");
+            Method mCoReligionistClaim = findByName(c, "isCoReligionistMajorityClaim");
+            stateFaithOf = mStateFaithOf;
+            majorityFaithOf = mMajorityFaithOf;
+            religiousCBs = mReligiousCBs;
+            applySettlement = mApplySettlement;
+            isCultState = mIsCultState;
+            religionName = mReligionName;
+            holySiteClaim = mHolySiteClaim;
+            coReligionistClaim = mCoReligionistClaim;
             faithPlugin = plugin;
+            resolved = true;
             logger.info("ArgutusFaith hooked (religious wars live).");
             return true;
         } catch (ReflectiveOperationException e) {
-            logger.warning("ArgutusFaith hook failed (" + e.getMessage() + ") - religious wars unavailable.");
+            resolved = true; // GENUINE failure against an ENABLED plugin - hard-cache
+            logger.warning("ArgutusFaith hook GENUINE failure against the enabled plugin (" + e.getMessage()
+                    + ") - signature mismatch cached; religious wars unavailable until restart.");
             return false;
         }
     }

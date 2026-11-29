@@ -26,23 +26,40 @@ import java.util.logging.Logger;
  * transfers at settlement, and Blockades' own daily cycle closes a
  * war's records when the war ends ("war-ended"), so the lift lands
  * with the peace that follows the settlement.
+ *
+ * Audit sweep 1.6.2 (HIGH-1/MED-16): hook resolution discipline, following
+ * the proven ArgutusNPCs 1.4.2 RetryableHook pattern - TRANSIENT outcomes
+ * (target plugin absent, present but not yet enabled, or its manager still
+ * null) are NEVER latched and retry on the next call; a partial success
+ * never latches the missing remainder; only a GENUINE reflective signature
+ * failure against an ENABLED target hard-caches, logged as a genuine
+ * failure so it is distinguishable from a transient miss.
  */
 public final class BlockadesHook {
     private final Logger logger;
     private Object target;
     private Method liftMethod;
     private boolean resolved;
+    private final boolean[] absentWarned = {false};
+    private final boolean[] notReadyWarned = {false};
 
     public BlockadesHook(Logger logger) { this.logger = logger; }
 
     private boolean resolve() {
         if (resolved) return liftMethod != null;
-        resolved = true;
+        Plugin p = HookResolution.presentEnabled(logger, "ArgutusBlockades", "ArgutusBlockades",
+                absentWarned, notReadyWarned,
+                "LIFT BLOCKADE settlement term unavailable (will retry).", "blockades hook will retry.");
+        if (p == null) return false; // TRANSIENT - never latched
         try {
-            Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusBlockades");
-            if (p == null) { logger.info("ArgutusBlockades not present - LIFT BLOCKADE settlement term unavailable."); return false; }
             Object manager = null;
+            boolean hasManagerMethod = false;
+            try { p.getClass().getMethod("manager"); hasManagerMethod = true; } catch (NoSuchMethodException ignored) {}
             try { manager = p.getClass().getMethod("manager").invoke(p); } catch (ReflectiveOperationException ignored) {}
+            if (manager == null && hasManagerMethod) {
+                logger.fine("ArgutusBlockades manager() not ready yet - blockades hook retries on next use.");
+                return false; // TRANSIENT manager-null - never latched
+            }
             for (Object candidate : new Object[]{p, manager}) {
                 if (candidate == null) continue;
                 for (String name : new String[]{"liftBlockadesForWar", "liftForWar", "closeBlockadesForWar"}) {
@@ -51,14 +68,21 @@ public final class BlockadesHook {
                             {String.class, String.class},
                             {String.class, UUID.class, double.class},
                             {String.class, UUID.class}}) {
-                        try { liftMethod = candidate.getClass().getMethod(name, sig); target = candidate; return true; }
+                        try { liftMethod = candidate.getClass().getMethod(name, sig); target = candidate; resolved = true; return true; }
                         catch (NoSuchMethodException ignored) {}
                     }
                 }
             }
-            logger.info("ArgutusBlockades present but exposes no lift-by-war API yet - LIFT BLOCKADE uses the event fallback (see BlockadesHook contract).");
+            // Enabled Blockades exposing no lift-by-war API: genuine outcome
+            // (the documented contract state) - hard-cache, distinctly logged.
+            resolved = true;
+            logger.info("ArgutusBlockades enabled but exposes no lift-by-war API (genuine) - LIFT BLOCKADE uses the event fallback (see BlockadesHook contract).");
             return false;
-        } catch (RuntimeException e) { return false; }
+        } catch (RuntimeException e) {
+            resolved = true;
+            logger.warning("ArgutusBlockades hook GENUINE failure against the enabled plugin (" + e.getMessage() + ") - cached until restart.");
+            return false;
+        }
     }
 
     public boolean present() {

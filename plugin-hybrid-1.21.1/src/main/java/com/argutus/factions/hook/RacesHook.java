@@ -26,6 +26,13 @@ import java.util.logging.Logger;
  * Those homeland-synergy rows are computed by CompositionMath/HomelandSynergy
  * and applied only where a Bukkit-visible surface exists; the rest are flagged
  * in the build report as blocked on a races-side API that does not exist.
+ *
+ * MED-16 (audit sweep 1.6.2): plugin-absent and not-yet-enabled are
+ * TRANSIENT and never latch (previously plugin-absent latched), and
+ * `resolved` is set only AFTER the getRace lookup succeeds (previously it
+ * was set before the lookup, so a throwing lookup left the hook
+ * permanently race-blind with resolved=true). A lookup throw against an
+ * ENABLED Races is the genuine-failure path and is logged as such.
  */
 public final class RacesHook {
 
@@ -34,6 +41,8 @@ public final class RacesHook {
     private Method getRaceMethod;
     private Method getEffectiveRaceMethod;
     private boolean resolved;
+    private final boolean[] absentWarned = {false};
+    private final boolean[] notReadyWarned = {false};
 
     public RacesHook(Logger logger) {
         this.logger = logger;
@@ -43,35 +52,57 @@ public final class RacesHook {
         if (resolved) {
             return raceManager != null;
         }
+        Plugin plugin = HookResolution.presentEnabled(logger, "ArgutusRaces", "ArgutusRaces",
+                absentWarned, notReadyWarned,
+                "composition/homeland features run race-blind (will retry).", "races hook will retry.");
+        if (plugin == null) {
+            return false; // TRANSIENT (absent / not yet enabled) - never latched (MED-16)
+        }
+        Object mgr;
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusRaces");
-            if (plugin == null) {
-                resolved = true;
-                logger.info("ArgutusRaces not present - composition/homeland features run race-blind.");
-                return false;
-            }
             Method getManager = plugin.getClass().getMethod("getRaceManager");
-            raceManager = getManager.invoke(plugin);
-            if (raceManager == null) {
-                // Enable-order race: ArgutusRaces exists but has not finished
-                // enabling. Do NOT latch — retry on the next call.
-                logger.fine("ArgutusRaces RaceManager not ready yet - hook retries on next use.");
-                return false;
-            }
+            mgr = getManager.invoke(plugin);
+        } catch (ReflectiveOperationException e) {
+            // getRaceManager itself missing/throwing on an ENABLED plugin:
+            // genuine signature failure - hard-cache, distinctly logged.
             resolved = true;
-            getRaceMethod = raceManager.getClass().getMethod("getRace", UUID.class);
+            raceManager = null;
+            logger.warning("ArgutusRaces hook GENUINE failure against the enabled plugin (getRaceManager: "
+                    + e.getMessage() + ") - cached; running race-blind until restart.");
+            return false;
+        }
+        if (mgr == null) {
+            // Enable-order race: ArgutusRaces exists but has not finished
+            // enabling. Do NOT latch - retry on the next call.
+            logger.fine("ArgutusRaces RaceManager not ready yet - hook retries on next use.");
+            return false;
+        }
+        try {
+            // MED-16: look the method up BEFORE committing any state, and
+            // set resolved only after the lookup succeeds.
+            Method mGetRace = mgr.getClass().getMethod("getRace", UUID.class);
+            Method mGetEffective = null;
             // Optional (Subrace Unity): older races builds have no effective-race API.
             try {
-                getEffectiveRaceMethod = raceManager.getClass().getMethod("getEffectiveRace", UUID.class);
+                mGetEffective = mgr.getClass().getMethod("getEffectiveRace", UUID.class);
             } catch (NoSuchMethodException e) {
-                getEffectiveRaceMethod = null;
                 logger.info("ArgutusRaces has no getEffectiveRace - composition/homeland read base race.");
             }
+            raceManager = mgr;
+            getRaceMethod = mGetRace;
+            getEffectiveRaceMethod = mGetEffective;
+            resolved = true;
             logger.info("ArgutusRaces hooked for composition + homeland synergy.");
             return true;
         } catch (ReflectiveOperationException e) {
-            logger.warning("ArgutusRaces hook failed (" + e.getMessage() + ") - running race-blind.");
+            // Lookup throw against an ENABLED Races = genuine failure path
+            // (MED-16): latch WITHOUT keeping a half-resolved manager.
+            resolved = true;
             raceManager = null;
+            getRaceMethod = null;
+            getEffectiveRaceMethod = null;
+            logger.warning("ArgutusRaces hook GENUINE failure against the enabled plugin (getRace lookup: "
+                    + e.getMessage() + ") - cached; running race-blind until restart.");
             return false;
         }
     }

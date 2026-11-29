@@ -20,6 +20,14 @@ import java.util.logging.Logger;
  * then Crown's manager-level ledger append (the same append its admin
  * path uses). When Crown is absent or exposes neither, the filing falls
  * back to a FactionEvents + GAZETTE line so the fact is never lost.
+ *
+ * Audit sweep 1.6.2 (HIGH-1/MED-16): hook resolution discipline, following
+ * the proven ArgutusNPCs 1.4.2 RetryableHook pattern - TRANSIENT outcomes
+ * (target plugin absent, present but not yet enabled, or its manager still
+ * null) are NEVER latched and retry on the next call; a partial success
+ * never latches the missing remainder; only a GENUINE reflective signature
+ * failure against an ENABLED target hard-caches, logged as a genuine
+ * failure so it is distinguishable from a transient miss.
  */
 public final class CrownHook {
     private final Logger logger;
@@ -28,31 +36,52 @@ public final class CrownHook {
     private Method eventMethod;      // on the plugin class
     private Method managerEvent;     // on the manager class
     private boolean resolved;
+    private final boolean[] absentWarned = {false};
+    private final boolean[] notReadyWarned = {false};
 
     public CrownHook(Logger logger) { this.logger = logger; }
 
     private boolean resolve() {
         if (resolved) return eventMethod != null || managerEvent != null;
-        resolved = true;
+        Plugin p = HookResolution.presentEnabled(logger, "ArgutusCrown", "ArgutusCrown",
+                absentWarned, notReadyWarned,
+                "TRADITION_REPUDIATED filings ride FactionEvents only (will retry).", "crown hook will retry.");
+        if (p == null) return false; // TRANSIENT - never latched
         try {
-            Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusCrown");
-            if (p == null) { logger.info("ArgutusCrown not present - TRADITION_REPUDIATED filings ride FactionEvents only."); return false; }
-            crownPlugin = p;
+            Method foundEvent = null;
             for (String name : new String[]{"recordLegitimacyEvent", "appendLegitimacyEvent", "fileLegitimacyEvent"}) {
-                try { eventMethod = p.getClass().getMethod(name, UUID.class, String.class, String.class); break; }
+                try { foundEvent = p.getClass().getMethod(name, UUID.class, String.class, String.class); break; }
                 catch (NoSuchMethodException ignored) {}
             }
-            if (eventMethod != null) return true;
-            try {
-                crownManager = p.getClass().getMethod("manager").invoke(p);
-                if (crownManager != null) {
-                    // CrownManager.adminLegitimacyEvent(UUID, double, String) is Crown's own ledger append path.
-                    managerEvent = crownManager.getClass().getMethod("adminLegitimacyEvent", UUID.class, double.class, String.class);
-                }
-            } catch (ReflectiveOperationException ignored) {}
-            if (managerEvent == null) logger.info("ArgutusCrown exposes no legitimacy-event path yet - TRADITION_REPUDIATED filings ride FactionEvents only.");
+            if (foundEvent != null) {
+                crownPlugin = p; eventMethod = foundEvent; resolved = true; return true;
+            }
+            Object mgr = null;
+            boolean hasManagerMethod = false;
+            try { p.getClass().getMethod("manager"); hasManagerMethod = true; } catch (NoSuchMethodException ignored) {}
+            try { mgr = p.getClass().getMethod("manager").invoke(p); } catch (ReflectiveOperationException ignored) {}
+            if (mgr == null && hasManagerMethod) {
+                logger.fine("ArgutusCrown manager() not ready yet - crown hook retries on next use.");
+                return false; // TRANSIENT manager-null - never latched
+            }
+            Method foundManagerEvent = null;
+            if (mgr != null) {
+                // CrownManager.adminLegitimacyEvent(UUID, double, String) is Crown's own ledger append path.
+                try { foundManagerEvent = mgr.getClass().getMethod("adminLegitimacyEvent", UUID.class, double.class, String.class); }
+                catch (NoSuchMethodException ignored) {}
+            }
+            // Enabled Crown exposing neither event path: genuine outcome.
+            resolved = true;
+            crownPlugin = p;
+            crownManager = mgr;
+            managerEvent = foundManagerEvent;
+            if (managerEvent == null) logger.info("ArgutusCrown enabled but exposes no legitimacy-event path (genuine) - TRADITION_REPUDIATED filings ride FactionEvents only until restart.");
             return managerEvent != null;
-        } catch (RuntimeException e) { return false; }
+        } catch (RuntimeException e) {
+            resolved = true;
+            logger.warning("ArgutusCrown hook GENUINE failure against the enabled plugin (" + e.getMessage() + ") - cached until restart.");
+            return false;
+        }
     }
 
     public boolean available() { return resolve(); }
