@@ -888,24 +888,10 @@ public final class FactionManager {
     }
 
     // ---------- claims ----------
-    public boolean isAdjacentToOwn(Faction f, String key) {
-        String[] parts = key.split(":");
-        String world = parts[0];
-        int x = Integer.parseInt(parts[1]);
-        int z = Integer.parseInt(parts[2]);
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                if (dx == 0 && dz == 0) {
-                    continue;
-                }
-                UUID owner = claimOwner.get(chunkKey(world, x + dx, z + dz));
-                if (f.id().equals(owner)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
+    // (1.6.3: isAdjacentToOwn was removed with the contiguity gate it served —
+    // nothing in this plugin gates on adjacency any more. ArgutusNPCs'
+    // FactionsHook never called it; it keeps its own inline copy, which is
+    // that plugin's follow-on, not this one's.)
 
     /** Claim the chunk for the faction; returns an error message or null on success. Cost handled inside. */
     public String claimChunk(Player player, Faction f, Chunk chunk) {
@@ -925,10 +911,13 @@ public final class FactionManager {
         if (f.claimCount() >= claimLimit(f)) {
             return "Claim limit reached (" + claimLimit(f) + ").";
         }
-        if (plugin.getConfig().getBoolean("land.contiguity-required", true)
-                && !f.claims().isEmpty() && !isAdjacentToOwn(f, key)) {
-            return "Claims must be contiguous with your existing land.";
-        }
+        // ENCLAVES (1.6.3, Tyler's ruling 2026-11-28): there is NO contiguity
+        // gate — a claim need not touch the faction's existing land. Colonies,
+        // enclaves and exclaves anywhere on the map are legal. The old
+        // land.contiguity-required key is gone; its absence must never
+        // re-impose the gate. Remaining gates, in order: ClaimVeto
+        // first-refusal (above), ownership (above), claim cap (above),
+        // tiered cost (below).
         // Tiered claim cost (2026-11-27): cheaper while the faction is small.
         // land.claim-cost stays as the fallback default for tier3.
         double legacyCost = plugin.getConfig().getDouble("land.claim-cost", ClaimCost.DEFAULT_TIER3);

@@ -30,7 +30,9 @@ land:
   claim-cost-tier1: 25
   claim-cost-tier2: 40
   claim-cost-tier3: 50
-  contiguity-required: true
+  # Enclaves (1.6.3): claims need NOT touch existing land — colonies, enclaves
+  # and exclaves are legal. The old land.contiguity-required key was removed;
+  # if a live config still carries it, the key is inert and ignored.
   # Claim viewer window (/f map text + the GUI Chunk Map panel): half-extents in
   # chunks around the viewer. The GUI grid caps these at 4 wide / 2 tall (a 9x5
   # chunk window in the inventory); the text map uses the same clamped window.

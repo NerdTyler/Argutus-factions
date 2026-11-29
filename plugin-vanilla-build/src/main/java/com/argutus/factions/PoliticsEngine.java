@@ -1208,8 +1208,8 @@ public final class PoliticsEngine {
                 (int) Math.floor(owner.homeX()) >> 4, (int) Math.floor(owner.homeZ()) >> 4));
         boolean ready = System.currentTimeMillis() >= mine.overclaimCooldownUntil();
         if (!com.argutus.factions.logic.OverclaimMath.canOverclaim(atWar, isHome, owner.claimCount(),
-                manager.isAdjacentToOwn(mine, key), ready)) {
-            return "Overclaim blocked: needs an active war, a non-home enemy claim adjacent to your land, "
+                ready)) {
+            return "Overclaim blocked: needs an active war, a non-home enemy claim, "
                     + "the enemy above 1 claim, and your overclaim cooldown ready.";
         }
         // Religious-war annexation limit (§F11.6): a purely RELIGIOUS war does not annex land
