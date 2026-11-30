@@ -1,9 +1,11 @@
 package com.argutus.factions.logic;
 
+import com.argutus.factions.model.Coup;
 import com.argutus.factions.model.Rank;
 
 /**
- * Display gating for the faction management GUI: which panels and buttons
+ * Display gating for the faction management GUI (SPEC: ADDENDUM
+ * 2026-11-27 — GUI mandate): which panels and buttons
  * are SHOWN to a player. This mirrors the command handlers' rules for
  * presentation only - every GUI action still dispatches through the
  * command layer, which enforces the real permissions. The GUI never
@@ -59,6 +61,61 @@ public final class GuiAccess {
     /** Diplomacy buttons are leader-only, as in /f ally, /f war and friends. */
     public static boolean canDiplomacy(Rank rank) {
         return isLeader(rank);
+    }
+
+    // v1.6.8 (GUI-flow): Politics / War Orders display gates, mirroring
+    // the PoliticsEngine / MilitaryRuntime handler rules exactly - the
+    // panels used to render every button to every rank and let the
+    // handlers refuse in chat (the shape V17 removed from Relation and
+    // Government in 1.6.4).
+
+    /** Palace coup button: Officer+ plots - but never the leader (startCoup refuses the leader). */
+    public static boolean canPlotPalace(Rank rank) {
+        return rank != null && rank != Rank.LEADER && rank.atLeast(Rank.OFFICER);
+    }
+
+    /** Popular revolt button: Member+ petitions - never the leader, never a Recruit. */
+    public static boolean canRevolt(Rank rank) {
+        return rank != null && rank != Rank.LEADER && rank.atLeast(Rank.MEMBER);
+    }
+
+    /** No-confidence button: a Junta mechanism, moved by its officers - never the leader. */
+    public static boolean canNoConfidence(Rank rank, String governmentId) {
+        return "junta".equals(governmentId) && canPlotPalace(rank);
+    }
+
+    /**
+     * Sign-the-Plot button: only while a plot is GATHERING, and never for
+     * the plotter or the leader. v1.6.10 (flow-train audit NEW-2): the
+     * route rule joins the mirror - PoliticsEngine.signCoup additionally
+     * refuses non-officers on a JUNTA_NOCONFIDENCE plot ("Only officers
+     * sign a no-confidence motion"), so the button renders only for
+     * officers on that route; PALACE / POPULAR keep the any-member rule
+     * the handler has. (Tenure and already-signed stay handler-only,
+     * like every other display predicate here.)
+     */
+    public static boolean canSignPlot(boolean gathering, boolean isPlotter, boolean isLeader,
+                                      Coup.Route route, Rank rank) {
+        if (!gathering || isPlotter || isLeader) {
+            return false;
+        }
+        return route != Coup.Route.JUNTA_NOCONFIDENCE
+                || (rank != null && rank.atLeast(Rank.OFFICER));
+    }
+
+    /** Espionage buttons (spy missions, planting infiltrators): Officer+, as in PoliticsEngine. */
+    public static boolean canRunEspionage(Rank rank) {
+        return rank != null && rank.atLeast(Rank.OFFICER);
+    }
+
+    /** Traitor judgement (exile / pardon pickers): the leader alone, as in exileOrPardon. */
+    public static boolean canJudgeTraitors(Rank rank) {
+        return isLeader(rank);
+    }
+
+    /** Army command (dispatch, muster): the faction leader, or an enlisted military officer. */
+    public static boolean canCommandArmy(boolean factionLeader, boolean militaryOfficer) {
+        return factionLeader || militaryOfficer;
     }
 
     /** Whether a government-specific quick action belongs to a government. */

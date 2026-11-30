@@ -18,6 +18,9 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
 
 import java.text.SimpleDateFormat;
 import java.time.LocalDate;
@@ -29,7 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-public final class FCommand implements CommandExecutor, TabCompleter {
+public final class FCommand implements CommandExecutor, TabCompleter, Listener {
 
     private final ArgutusFactions plugin;
 
@@ -39,8 +42,39 @@ public final class FCommand implements CommandExecutor, TabCompleter {
 
     private final Map<UUID, Challenge> challenges = new HashMap<>();
 
+    /**
+     * v1.6.4 parity fix (audit V18, POLICY DECISION - flagged for Tyler):
+     * the GUI confirms destructive actions in-panel (FactionMenu.askConfirm)
+     * while the text leg executed immediately. Direction taken: the STRICTER
+     * leg wins - text commands now confirm by repetition (run the same
+     * command twice within 30s). guiAction() sets guiDispatch so GUI clicks,
+     * which already passed the GUI's own confirm panel, are not double-gated.
+     */
+    private boolean guiDispatch;
+    private record TextConfirm(String key, long expires) {
+    }
+
+    private final Map<UUID, TextConfirm> textConfirms = new HashMap<>();
+
     public FCommand(ArgutusFactions plugin) {
         this.plugin = plugin;
+    }
+
+    /**
+     * v1.6.10 (flow-train audit NEW-3): nothing armed survives relog.
+     * A pending repeat-to-confirm dies with the session (it also expired
+     * on its own 30s clock), and a Warband leadership challenge ends
+     * when either fighter logs off: accept already refused an offline
+     * challenger, so the entry now goes too instead of lingering to its
+     * 5-minute expiry or reviving on a quick relog. Registered as a
+     * listener in ArgutusFactions.onEnable for this handler.
+     */
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        UUID id = event.getPlayer().getUniqueId();
+        textConfirms.remove(id);
+        challenges.remove(id);
+        challenges.values().removeIf(c -> c.challenger().equals(id));
     }
 
     private FactionManager m() {
@@ -108,7 +142,42 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         if (args.length == 0 || args[0].equalsIgnoreCase("admin")) {
             return;
         }
-        dispatch(player, args);
+        guiDispatch = true;
+        try {
+            dispatch(player, args);
+        } finally {
+            guiDispatch = false;
+        }
+    }
+
+    /**
+     * v1.6.4 (V18): repeat-to-confirm for the destructive text commands -
+     * the same set the GUI confirms in-panel (disband, leave, kick, unclaim,
+     * overclaim, doctrine change, war declaration, spy mission, exile, coup
+     * starts and revolt responses, rite, civil-war settlement, settlement
+     * terms, military dispatch, tradition replace, full-treasury withdraw).
+     * (Settlement terms + military dispatch joined the set in v1.6.5; this
+     * list and the help line were brought up to date in v1.6.6, PD-1.
+     * Joinwar joined the set in v1.6.10, flow-train audit NEW-1.)
+     * Returns true when the action may
+     * proceed: either the GUI already confirmed it (guiDispatch), or the
+     * player just repeated the identical command inside the 30s window.
+     * The key must identify the exact action (command + target + options).
+     */
+    private boolean confirmText(Player player, String key, String what) {
+        if (guiDispatch) {
+            return true;
+        }
+        long now = System.currentTimeMillis();
+        TextConfirm pending = textConfirms.get(player.getUniqueId());
+        if (pending != null && pending.key().equals(key) && now < pending.expires()) {
+            textConfirms.remove(player.getUniqueId());
+            return true;
+        }
+        textConfirms.put(player.getUniqueId(), new TextConfirm(key, now + 30_000L));
+        m().msg(player, "&e&lCONFIRM: &e" + what + " &7- repeat the same command within 30 seconds to confirm. "
+                + "(The GUI confirms these in-panel; the text leg now matches it.)");
+        return false;
     }
 
     private void dispatch(Player player, String[] args) {
@@ -199,29 +268,30 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 "&e/f title <title> &7- change style title (100, shares gov cooldown)",
                 "&e/f chat [public|faction|ally] &7- chat channel",
                 "&e/f ally|truce|neutral|peace <faction> &7/ &e/f war <faction> [religious] [territorial] [letter [channel]] &7- letter = declare BY LETTER via ArgutusLetters (section L7 package; pouch earns ZERO, R61)",
-                "&e/f joinwar <faction> &7- answer a Call to the Faithful (co-religionists) &7/ &e/f settlement [term] &7- religious-war peace terms",
+                "&e/f joinwar <faction> &7- answer a Call to the Faithful (co-religionists) &7/ &e/f settlement [term] &7- religious-war peace terms &7/ &e/f settlement LIFT_BLOCKADE [amount] &7- lift your blockades in a war you are winning (optional indemnity)",
                 "&e/f vote yes|no &7/ &e/f elect <player> &7(Republic) &7/ &e/f challenge &7(Warband) &7/ &e/f crown &7(Monarchy regency)",
                 "&e/f doctrine [name] &7- view/change the faction doctrine (250, 7d cooldown)",
-                "&e/f coup [palace|sign|stepdown|vote|refuse] &7/ &e/f revolt &7/ &e/f exile|pardon <player>",
+                "&e/f coup [palace|noconfidence|sign|stepdown|vote|refuse] &7/ &e/f revolt &7/ &e/f exile|pardon <player>",
                 "&e/f spy <recon|map|steal|sabotage|incite|decapitate> <faction> &7/ &e/f spy plant <player> &7/ &e/f spy report",
                 "&e/f watch on|off &7- counter-espionage Watch (25/day)   &e/f composition &7- racial composition status",
                 "&e/f rite &7(Theocracy) &7/ &e/f deputy <player> &7(Fascist) &7/ &e/f board &7(Oligarchy) &7/ &e/f council &7(Technocracy)",
                 "&e/f secede <name> &7(Feudal lord) &7/ &e/f civilwar amnesty|exile|survive &7/ &e/f overclaim &7(war only)",
-                "&e/f desc <text> &7/ &erename <name> &7/ &eopen &7/ &eclose &7/ &edisband",
+                "&e/f desc <text>|clear &7/ &erename <name> &7/ &eopen &7/ &eclose &7/ &edisband",
                 "&e/f policy vampirewelcome on|off &7- vampires of any race welcome here (leader)",
                 "&e/f heir <player> &7- name your succession heir (leader) &7/ &e/f heir clear",
                 "&e/f constitution &7- read your constitution &7/ &e/f constitution amend <article> <text>",
                 "&e/f military &7- your service record, payroll, postings, musters, reserves, crisis & prestige",
                 "&e/f military enlist|discharge|recall|train|commend <player>|approve <player>|demote <player> <cause>",
-                "&e/f military post garrison <claim>|patrol <route> &7/ &e/f military muster [rally] &7/ &e/f military answer",
-                "&e/f military dispatch <DEFEND|PATROL|RAID|ESCORT|GARRISON_RELIEF> <ROE> <target> [commander] &7/ &e/f military reports|parties|approach join|loyal|aside",
+                "&e/f military post garrison <claim>|patrol <route> &7/ &e/f military unpost &7/ &e/f military muster [rally] &7/ &e/f military answer",
+                "&e/f military dispatch <DEFEND|PATROL|RAID|ESCORT|GARRISON_RELIEF> <ROE> <target> [commander] &7/ &e/f military reports|parties|reserves|approach join|loyal|aside",
                 "&e/f war <faction> goal <TRIBUTE|EXPLOITATION|TOLL|STOCKPILE|ACKNOWLEDGMENT|MONUMENT|FLAG> <detail...> &7- LIMITED war goals (each with its own CB line)",
                 "&e/f mercenary &7- open the mercenary board (ArgutusNPCs door)",
-                "&e/f tradition &7- your traditions, slots, deed progress   &e/f tradition info <id> &7- one tradition",
+                "&e/f tradition &7- your traditions and slots   &e/f tradition info <id> &7- one tradition   &e/f tradition progress &7- deed progress",
                 "&e/f tradition take <id> &7/ &e/f tradition founding <id> &7(founder's pick) &7/ &e/f tradition replace <slot> <id>",
                 "&e/f tradition visibility public|hidden &7- R39: who may read your held traditions (leader)",
                 "&e/f tradition propose <id> &7- Anarchist general assembly: propose a take/replacement by consensus (R40)",
                 "&e/f veto &7- first-refusal vetoes over your discoveries   &e/f veto release &7- release the veto on the chunk you stand in (holder)",
+                "&eConfirmations: &7destructive text commands (disband, leave, kick, unclaim, overclaim, doctrine, war, joinwar, spy missions, exile, coups, rite, civilwar, tradition replace, settlement terms, military dispatch, emptying the treasury) ask you to repeat the command within 30s - the GUI confirms the same actions in-panel (v1.6.4 parity)",
         };
         for (String line : lines) {
             player.sendMessage(FactionManager.color(line));
@@ -256,6 +326,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         Faction f = own(player);
         if (rank(player, f) != Rank.LEADER) {
             m().msg(player, "&cOnly the leader can disband.");
+            return;
+        }
+        if (!confirmText(player, "disband", "Disband " + f.name() + " forever")) {
             return;
         }
         m().announce(f, "&cThe faction has been disbanded by its leader.");
@@ -702,6 +775,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             // and the role passes to the next member by seniority.
             if (("anarchist".equals(f.governmentId()) || "collective".equals(f.governmentId()))
                     && f.memberCount() > 1) {
+                if (!confirmText(player, "leave", "Leave " + f.name())) {
+                    return;
+                }
                 m().announce(f, player.getName() + " left the faction.");
                 m().removeMember(f, player.getUniqueId());
                 UUID next = f.members().entrySet().stream()
@@ -714,6 +790,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 return;
             }
             m().msg(player, "&cThe leader cannot leave - disband or hand over leadership first.");
+            return;
+        }
+        if (!confirmText(player, "leave", "Leave " + f.name())) {
             return;
         }
         m().announce(f, player.getName() + " left the faction.");
@@ -742,6 +821,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         }
         if (targetRank == Rank.LEADER) {
             m().msg(player, "&cYou cannot kick the leader.");
+            return;
+        }
+        if (!confirmText(player, "kick:" + target.getUniqueId(), "Kick " + args[1] + " from " + f.name())) {
             return;
         }
         // Anarchist/Collective: kicks are binding decisions - they need a vote
@@ -835,6 +917,11 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             m().msg(player, "&cOfficers and above can unclaim.");
             return;
         }
+        if (!confirmText(player, "unclaim:" + FactionManager.chunkKey(player.getLocation().getWorld().getName(),
+                player.getLocation().getBlockX() >> 4, player.getLocation().getBlockZ() >> 4),
+                "Unclaim this chunk")) {
+            return;
+        }
         // Feudal: the King cannot govern inside a lord's fief. Trying to strip one is a civil war trigger.
         if ("feudal".equals(f.governmentId()) && rank(player, f) == Rank.LEADER) {
             String key = FactionManager.chunkKey(player.getLocation().getWorld().getName(),
@@ -896,13 +983,13 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         Faction ownF = own(player);
         UUID ownId = ownF == null ? null : ownF.id();
         Map<UUID, String> names = new HashMap<>();
-        Map<UUID, java.util.Collection<String>> claimsByFaction = new HashMap<>();
         for (Faction f : m().factions().values()) {
             names.put(f.id(), f.name());
-            claimsByFaction.put(f.id(), f.claims());
         }
+        // 1.6.11: read the manager's maintained claim-owner index directly
+        // (was rebuilt from every faction's claim set on every /f map).
         List<List<ClaimMap.Cell>> grid = ClaimMap.grid(world, ccx, ccz, halfW, halfH,
-                ClaimMap.ownerIndex(claimsByFaction), names);
+                m().claimOwnerIndex(), names);
         List<UUID> others = ClaimMap.otherFactions(grid, ownId, names);
         Map<UUID, Character> symbols = ClaimMap.symbols(others, names);
         List<String> chatColors = List.of("&b", "&c", "&d", "&6", "&3", "&5", "&2", "&9");
@@ -984,6 +1071,27 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         Faction f = own(player);
         if (!rank(player, f).atLeast(Rank.OFFICER)) {
             m().msg(player, "&cOfficers and above set the description.");
+            return;
+        }
+        // v1.6.7 (FA-NEW-3): a bare /f desc used to join an empty range
+        // and silently CLEAR the description, while the GUI DESC anvil
+        // refuses empty input outright - the two legs disagreed on the
+        // reachable value range. NAMED CHOICE: clearing is an explicit
+        // token on both legs. A bare /f desc is a usage refusal that
+        // changes nothing, and the single token "clear" clears
+        // deliberately - typed as "/f desc clear", or typed into the
+        // GUI anvil, whose handler forwards any non-empty input whole
+        // into this method. A description that is literally the word
+        // "clear" can no longer be set; the token wins (the same
+        // trade-off the heir command already makes with its "clear").
+        if (args.length < 2) {
+            m().msg(player, "&cUsage: /f desc <text> — or /f desc clear to remove the description.");
+            return;
+        }
+        if (args.length == 2 && args[1].equalsIgnoreCase("clear")) {
+            f.setDescription("");
+            m().save();
+            m().msg(player, "Description cleared.");
             return;
         }
         f.setDescription(String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length)));
@@ -1148,6 +1256,13 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         Faction f = own(player);
         double amount = parseAmount(player, args);
         if (amount <= 0) {
+            return;
+        }
+        // v1.6.4 (V18): emptying the treasury confirms first - the GUI's
+        // amount panel has always confirmed exactly this case before dispatch.
+        if (amount >= f.treasury().balance() - 1e-9
+                && !confirmText(player, "withdraw:full",
+                        "Withdraw the ENTIRE treasury (" + FactionManager.money(amount) + ")")) {
             return;
         }
         // v1.4.0 interim cap: direct withdrawals are the council's main spend path.
@@ -1475,6 +1590,12 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             m().msg(player, "&cFaction not found.");
             return;
         }
+        // v1.6.4 (V18): every war form (plain / religious / territorial / dual /
+        // by letter / limited goal) confirms first, exactly as the GUI does.
+        if (!confirmText(player, "war:" + String.join(" ", args).toLowerCase(),
+                "Declare war on " + target.name())) {
+            return;
+        }
         GovernmentModule gov = m().govOf(f);
         // Phase 9 LIMITED war goals: /f war <faction> goal <GOAL> <detail...>
         if (args.length >= 4 && args[2].equalsIgnoreCase("goal")) {
@@ -1671,6 +1792,16 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             return;
         }
         double cost = plugin.getConfig().getDouble("war.religious-join-cost", 100);
+        // v1.6.10 (flow-train audit NEW-1): the GUI confirms JOINWAR
+        // in-panel (1.6.8) but the text leg executed on one run - the one
+        // war commitment that slipped the V18 confirm set. It confirms
+        // now, keyed on the exact command string, before any coin moves;
+        // the GUI path is not double-gated (guiDispatch, as everywhere).
+        if (!confirmText(player, "joinwar:" + String.join(" ", args).toLowerCase(),
+                "Answer the Call to the Faithful: join " + belligerent.name() + "'s religious war against "
+                        + target.name() + " (" + FactionManager.money(cost) + " from the treasury)")) {
+            return;
+        }
         if (!f.treasury().withdraw(cost)) { m().msg(player, "&cThe treasury cannot afford the " + FactionManager.money(cost) + " war-joining cost."); return; }
         m().declareWar(f, target, player.getName(), java.util.Set.of("RELIGIOUS"), war.faithId, false);
         m().announce(belligerent, "&e" + f.name() + " answered the Call to the Faithful against " + target.name() + "!");
@@ -1729,6 +1860,14 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         }
         String term = args[1].toUpperCase();
         if (!SETTLEMENT_TERMS.contains(term)) { m().msg(player, "&cUnknown term. /f settlement lists the terms."); return; }
+        // v1.6.5 (V18 residual): settlement terms confirm first, exactly as
+        // the GUI's term clicks do - the key covers the full argument string,
+        // so a LIFT_BLOCKADE indemnity amount is part of what is confirmed.
+        if (!confirmText(player, "settlement:" + String.join(" ", args).toLowerCase(),
+                "Impose settlement term " + term
+                        + (term.equals("LIFT_BLOCKADE") && args.length >= 3 ? " with indemnity " + args[2] : ""))) {
+            return;
+        }
         if (term.equals("LIFT_BLOCKADE")) { liftBlockadeSettlement(player, f, args); return; }
         if (!m().faithHook().available()) { m().msg(player, "&cArgutusFaith is not present - settlements cannot be applied."); return; }
         for (Map.Entry<Faction, FactionManager.WarData> e : mine) {
@@ -2031,6 +2170,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             m().msg(player, "&cDoctrine change is on cooldown.");
             return;
         }
+        if (!confirmText(player, "doctrine:" + wanted.id(), "Change doctrine to " + wanted.display())) {
+            return;
+        }
         double cost = plugin.getConfig().getDouble("doctrines.change-cost", 250);
         if (!f.treasury().withdraw(cost)) {
             m().msg(player, "&cTreasury cannot afford the " + FactionManager.money(cost) + " doctrine change.");
@@ -2059,6 +2201,18 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             }
             return;
         }
+        // v1.6.4 (V18): coup starts and the destructive revolt responses
+        // (stepdown / refuse) confirm first, as in the GUI; sign and vote do not.
+        switch (args[1].toLowerCase()) {
+            case "palace", "noconfidence", "stepdown", "refuse" -> {
+                if (!confirmText(player, "coup:" + args[1].toLowerCase(),
+                        "coup " + args[1].toLowerCase() + " against " + f.name() + "'s leadership")) {
+                    return;
+                }
+            }
+            default -> {
+            }
+        }
         String error = switch (args[1].toLowerCase()) {
             case "palace" -> plugin.politics().startCoup(player, f, com.argutus.factions.model.Coup.Route.PALACE);
             case "noconfidence" -> plugin.politics().startCoup(player, f, com.argutus.factions.model.Coup.Route.JUNTA_NOCONFIDENCE);
@@ -2075,6 +2229,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         if (needFaction(player)) {
             return;
         }
+        if (!confirmText(player, "revolt", "Start a popular revolt")) {
+            return;
+        }
         String error = plugin.politics().startCoup(player, own(player),
                 com.argutus.factions.model.Coup.Route.POPULAR);
         if (error != null) {
@@ -2088,6 +2245,11 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         }
         if (args.length < 2) {
             m().msg(player, "&cUsage: /f " + (exile ? "exile" : "pardon") + " <player>");
+            return;
+        }
+        // Exile confirms (the GUI confirms it too); pardon does not - neither leg does.
+        if (exile && !confirmText(player, "exile:" + args[1].toLowerCase(),
+                "Exile the marked traitor " + args[1] + " (14-day no-rejoin)")) {
             return;
         }
         String error = plugin.politics().exileOrPardon(player, own(player), args[1], exile);
@@ -2137,6 +2299,10 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         Faction target = m().byName(args[2]);
         if (target == null) {
             m().msg(player, "&cFaction not found: " + args[2]);
+            return;
+        }
+        if (!confirmText(player, "spy:" + action.id() + ":" + target.id(),
+                action.display() + " on " + target.name())) {
             return;
         }
         String error = plugin.politics().runSpyMission(player, f, action, target);
@@ -2237,6 +2403,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         if (needFaction(player)) {
             return;
         }
+        if (!confirmText(player, "rite", "Begin the Desecration Rite")) {
+            return;
+        }
         String error = plugin.politics().beginDesecrationRite(player, own(player));
         if (error != null) {
             m().msg(player, "&c" + error);
@@ -2330,6 +2499,11 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             m().msg(player, "&cUsage: /f civilwar amnesty|exile|survive (losing leader, during settlement)");
             return;
         }
+        if (List.of("amnesty", "exile", "survive").contains(args[1].toLowerCase())
+                && !confirmText(player, "civilwar:" + args[1].toLowerCase(),
+                        "Civil war settlement: " + args[1].toLowerCase())) {
+            return;
+        }
         String error = plugin.politics().settleCivilWar(player, own(player), args[1]);
         if (error != null) {
             m().msg(player, "&c" + error);
@@ -2338,6 +2512,9 @@ public final class FCommand implements CommandExecutor, TabCompleter {
 
     private void overclaim(Player player) {
         if (needFaction(player)) {
+            return;
+        }
+        if (!confirmText(player, "overclaim", "Overclaim the enemy border chunk you stand on")) {
             return;
         }
         String error = plugin.politics().overclaim(player, own(player));
@@ -2369,7 +2546,17 @@ public final class FCommand implements CommandExecutor, TabCompleter {
             case "post" -> {
                 if (args.length < 4) { m().msg(player, "&cUsage: /f military post garrison <world:x:z> | patrol <route>"); return; }
                 String kind = args[2].equalsIgnoreCase("garrison") ? "GARRISON" : "PATROL";
-                err(player, rt.post(f, player.getUniqueId(), player.getUniqueId(), kind, args[3]));
+                // v1.6.7 (FA-NEW-1): a patrol route is free text - the GUI
+                // PATROL anvil hands the handler the whole typed route as
+                // one string, so text joins args[3..] the same way muster
+                // joins its rally point and dispatch its commander. The
+                // pre-fix read took args[3] alone and silently cut a route
+                // like "north road" to "north". A garrison target stays
+                // the single positional token: it is a claim key
+                // (world:x:z), single-token by construction.
+                String target = kind.equals("GARRISON") ? args[3]
+                        : String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length));
+                err(player, rt.post(f, player.getUniqueId(), player.getUniqueId(), kind, target));
             }
             case "unpost" -> err(player, rt.post(f, player.getUniqueId(), player.getUniqueId(), "", ""));
             case "dispatch" -> {
@@ -2377,10 +2564,27 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                 try {
                     var order = com.argutus.factions.logic.MusterMath.OrderType.valueOf(args[2].toUpperCase());
                     var roe = com.argutus.factions.logic.MusterMath.Roe.valueOf(args[3].toUpperCase());
+                    // v1.6.5 (V18 residual): text dispatch confirms first,
+                    // exactly as the GUI wizard's final step does.
+                    // v1.6.6 (PD-4): the commander joins every remaining
+                    // token, mirroring muster's rally join - the GUI anvils
+                    // hand the wizard whole strings, so text must not cut a
+                    // multi-word commander to its first token and silently
+                    // drop the rest. The target stays the single positional
+                    // token of the wizard's field order (order, ROE, target,
+                    // commander), and the confirm line below prints the
+                    // parse before anything is recorded.
+                    String commander = args.length > 5
+                            ? String.join(" ", java.util.Arrays.copyOfRange(args, 5, args.length)) : "";
+                    if (!confirmText(player, "military:dispatch:" + String.join(" ", args).toLowerCase(),
+                            "Dispatch " + order + " (ROE " + roe + ") to " + args[4]
+                                    + (!commander.isEmpty() ? " under commander " + commander : ""))) {
+                        return;
+                    }
                     java.util.List<String> members = new ArrayList<>();
                     for (var s : f.military().soldiers().values()) if (s.status() == com.argutus.factions.model.Soldier.Status.ACTIVE) members.add(s.player().toString());
                     err(player, rt.dispatch(f, player.getUniqueId(), player.getName(), order, roe, args[4],
-                            args.length > 5 ? args[5] : "", members, f.leader().equals(player.getUniqueId()),
+                            commander, members, f.leader().equals(player.getUniqueId()),
                             m().soldier(f, player.getUniqueId()) != null && com.argutus.factions.logic.MilitaryMath.isOfficer(m().soldier(f, player.getUniqueId()).rank())));
                 } catch (IllegalArgumentException e) { m().msg(player, "&cUnknown order or ROE."); }
             }
@@ -2495,6 +2699,10 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                         Math.max(0, (System.currentTimeMillis() - cur.acquiredAt()) / 86_400_000L),
                         plugin.getConfig().getLong("traditions.identity-crisis-held-days", 90));
                 if (repudiation) m().msg(player, "&5Warning: &ereplacing " + cur.traditionId() + " is a REPUDIATION - it files a crisis input and a Crown TRADITION_REPUDIATED legitimacy event (R37).");
+                if (!confirmText(player, "tradition:replace:" + slot + ":" + args[3].toLowerCase(),
+                        "Replace the tradition in slot " + slot + " with " + args[3])) {
+                    return;
+                }
                 String err = m().startReplaceTradition(f, player.getUniqueId(), slot, args[3].toLowerCase());
                 m().msg(player, err == null ? "&aReplacement decision started (or applied, per your government's rule)." : "&c" + err);
             }
@@ -2689,6 +2897,49 @@ public final class FCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    /** v1.6.4 (V15): prefix-filtered online player names for tab completion. */
+    private void completeOnlinePlayers(List<String> out, String prefix) {
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            if (online.getName().toLowerCase().startsWith(prefix.toLowerCase())) {
+                out.add(online.getName());
+            }
+        }
+    }
+
+    /**
+     * v1.6.7 (FA-NEW-2): prefix-filtered names of the sender's OWN
+     * faction members, offline members included. The handlers at the
+     * member-name positions (kick / promote / demote / elect / deputy /
+     * exile / pardon / heir, spy plant, military commend / approve /
+     * demote) resolve names over the full member set -
+     * Bukkit.getOfflinePlayer plus a membership check, or a by-name
+     * match over f.members() - and the GUI pickers list every member
+     * by click, so completion offers the same set the acts accept.
+     * "invite" is NOT a member position: its handler requires a live
+     * player (Bukkit.getPlayerExact), so it keeps completeOnlinePlayers.
+     */
+    private void completeMemberNames(List<String> out, Player player, String prefix) {
+        Faction f = own(player);
+        if (f == null) {
+            return;
+        }
+        for (UUID id : f.members().keySet()) {
+            String name = FactionManager.nameOf(id);
+            if (name != null && name.toLowerCase().startsWith(prefix.toLowerCase())) {
+                out.add(name);
+            }
+        }
+    }
+
+    /** v1.6.4 (V15): prefix-filtered faction names for tab completion. */
+    private void completeFactionNames(List<String> out, String prefix) {
+        for (Faction f : m().factions().values()) {
+            if (f.name().toLowerCase().startsWith(prefix.toLowerCase())) {
+                out.add(f.name());
+            }
+        }
+    }
+
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> out = new ArrayList<>();
@@ -2699,19 +2950,132 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                     "balance", "gov", "title", "chat", "ally", "truce", "neutral", "war", "peace", "vote",
                     "elect", "challenge", "crown", "doctrine", "coup", "revolt", "exile", "pardon", "spy",
                     "watch", "composition", "rite", "deputy", "board", "council", "secede", "civilwar",
-                    "overclaim", "joinwar", "settlement", "heir", "constitution", "policy", "military", "mercenary", "tradition", "traditions", "veto", "admin")) {
+                    "overclaim", "joinwar", "settlement", "heir", "constitution", "policy", "military", "mercenary", "enemy", "army", "merc", "tradition", "traditions", "veto", "admin")) {
                 if (s.startsWith(args[0].toLowerCase())) {
                     out.add(s);
                 }
             }
-        } else if (args.length >= 3 && args[0].equalsIgnoreCase("war")) {
-            for (String tok : List.of("religious", "territorial", "letter", "NPC_COURIER", "PLAYER_CARRIER", "CONTRACT_COURIER", "DIPLOMATIC_POUCH")) {
-                if (tok.toLowerCase().startsWith(args[args.length - 1].toLowerCase())) out.add(tok);
+        } else if (args.length >= 3 && (args[0].equalsIgnoreCase("war") || args[0].equalsIgnoreCase("enemy"))) {
+            // v1.6.4 (V15): after "goal", complete the goal NAMES (the detail
+            // that follows is free text - no completion); otherwise complete
+            // the flag tokens, "goal" itself included.
+            // v1.6.6 (PD-3): keyed on war OR its "enemy" alias - dispatch()
+            // maps both to war(), so both complete the same branches.
+            if (args[2].equalsIgnoreCase("goal")) {
+                if (args.length == 4) {
+                    for (String g : List.of("TRIBUTE", "EXPLOITATION", "TOLL", "STOCKPILE",
+                            "ACKNOWLEDGMENT", "MONUMENT", "FLAG")) {
+                        if (g.startsWith(args[3].toUpperCase())) out.add(g);
+                    }
+                }
+            } else {
+                for (String tok : List.of("religious", "territorial", "letter", "goal", "NPC_COURIER", "PLAYER_CARRIER", "CONTRACT_COURIER", "DIPLOMATIC_POUCH")) {
+                    if (tok.toLowerCase().startsWith(args[args.length - 1].toLowerCase())) out.add(tok);
+                }
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("invite")) {
+            // invite's handler requires a live player (getPlayerExact) -
+            // online-only on both legs by design (v1.6.7, FA-NEW-2).
+            completeOnlinePlayers(out, args[1]);
+        } else if (args.length == 2 && List.of("kick", "promote", "demote", "elect", "deputy", "exile", "pardon")
+                .contains(args[0].toLowerCase()) && sender instanceof Player memberSender) {
+            // v1.6.7 (FA-NEW-2): these handlers accept OFFLINE members
+            // (getOfflinePlayer + membership, or a by-name member match)
+            // and the GUI pickers list them - offer the member set.
+            completeMemberNames(out, memberSender, args[1]);
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("heir") && sender instanceof Player heirSender) {
+            completeMemberNames(out, heirSender, args[1]);
+            if ("clear".startsWith(args[1].toLowerCase()) && !args[1].isEmpty()) out.add("clear");
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("desc")) {
+            // v1.6.7 (FA-NEW-3): the deliberate clear token completes.
+            if ("clear".startsWith(args[1].toLowerCase()) && !args[1].isEmpty()) out.add("clear");
+        } else if (args.length == 2 && List.of("info", "join", "ally", "truce", "neutral", "peace", "joinwar", "war", "enemy")
+                .contains(args[0].toLowerCase())) {
+            completeFactionNames(out, args[1]);
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("vote")) {
+            for (String s : List.of("yes", "no")) {
+                if (s.startsWith(args[1].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("watch")) {
+            for (String s : List.of("on", "off")) {
+                if (s.startsWith(args[1].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("chat")) {
+            for (String s : List.of("public", "faction", "ally")) {
+                if (s.startsWith(args[1].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("settlement")) {
+            for (String s : SETTLEMENT_TERMS) {
+                if (s.toLowerCase().startsWith(args[1].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("civilwar")) {
+            for (String s : List.of("amnesty", "exile", "survive")) {
+                if (s.startsWith(args[1].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("challenge")) {
+            if ("accept".startsWith(args[1].toLowerCase()) && !args[1].isEmpty()) out.add("accept");
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("constitution")) {
+            if ("amend".startsWith(args[1].toLowerCase()) && !args[1].isEmpty()) out.add("amend");
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("spy") && args[1].equalsIgnoreCase("plant")
+                && sender instanceof Player plantSender) {
+            // v1.6.7 (FA-NEW-2): plant resolves its target by name over
+            // the full member set - offer members, offline included.
+            completeMemberNames(out, plantSender, args[2]);
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("spy") && !args[1].equalsIgnoreCase("report")) {
+            completeFactionNames(out, args[2]);
+        } else if (args.length == 3 && (args[0].equalsIgnoreCase("military") || args[0].equalsIgnoreCase("army"))
+                && List.of("commend", "approve", "demote").contains(args[1].toLowerCase())
+                && sender instanceof Player milSender) {
+            // v1.6.7 (FA-NEW-2): commend/approve/demote resolve via
+            // Bukkit.getOfflinePlayer - offline members are accepted.
+            completeMemberNames(out, milSender, args[2]);
+        } else if (args.length == 3 && (args[0].equalsIgnoreCase("military") || args[0].equalsIgnoreCase("army")) && args[1].equalsIgnoreCase("post")) {
+            for (String s : List.of("garrison", "patrol")) {
+                if (s.startsWith(args[2].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("constitution") && args[1].equalsIgnoreCase("amend")
+                && sender instanceof Player cp) {
+            Faction cf = own(cp);
+            if (cf != null) {
+                for (int book = 1; book <= 6; book++) {
+                    for (var article : com.argutus.factions.logic.ConstitutionText.book(cf.governmentId(), book)) {
+                        if (article.id().startsWith(args[2].toLowerCase())) out.add(article.id());
+                    }
+                }
             }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("gov")) {
             for (GovernmentModule g : m().govs().all()) {
                 if (g.id().startsWith(args[1].toLowerCase())) {
                     out.add(g.id());
+                }
+            }
+        } else if (args.length >= 2 && args[0].equalsIgnoreCase("title") && sender instanceof Player tp) {
+            // v1.6.6 (PD-2): title() joins every token after "title" and
+            // matches the viewer's government titles - a closed set the
+            // handler itself prints - and multi-word titles exist ("Holy
+            // Order"). Offer the not-yet-typed remainder of each matching
+            // title: the whole title at the first position, the remaining
+            // words once the first word is fully typed.
+            Faction tf = own(tp);
+            if (tf != null) {
+                GovernmentModule tgov = m().govOf(tf);
+                if (tgov != null) {
+                    String typed = String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length - 1));
+                    String partial = args[args.length - 1];
+                    for (String t : tgov.titles()) {
+                        String rest;
+                        if (typed.isEmpty()) {
+                            rest = t;
+                        } else {
+                            if (!t.toLowerCase().startsWith((typed + " ").toLowerCase())) {
+                                continue;
+                            }
+                            rest = t.substring(typed.length() + 1);
+                        }
+                        if (rest.toLowerCase().startsWith(partial.toLowerCase())) {
+                            out.add(rest);
+                        }
+                    }
                 }
             }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("spy")) {
@@ -2732,15 +3096,15 @@ public final class FCommand implements CommandExecutor, TabCompleter {
                     out.add(s);
                 }
             }
-        } else if (args.length == 2 && args[0].equalsIgnoreCase("military")) {
+        } else if (args.length == 2 && (args[0].equalsIgnoreCase("military") || args[0].equalsIgnoreCase("army"))) {
             for (String s : List.of("enlist", "discharge", "recall", "answer", "train", "muster", "commend", "approve", "demote", "post", "unpost", "dispatch", "parties", "reports", "approach", "reserves")) {
                 if (s.startsWith(args[1].toLowerCase())) out.add(s);
             }
-        } else if (args.length == 3 && args[0].equalsIgnoreCase("military") && args[1].equalsIgnoreCase("dispatch")) {
+        } else if (args.length == 3 && (args[0].equalsIgnoreCase("military") || args[0].equalsIgnoreCase("army")) && args[1].equalsIgnoreCase("dispatch")) {
             for (String s : List.of("DEFEND", "PATROL", "RAID", "ESCORT", "GARRISON_RELIEF")) if (s.startsWith(args[2].toUpperCase())) out.add(s);
-        } else if (args.length == 4 && args[0].equalsIgnoreCase("military") && args[1].equalsIgnoreCase("dispatch")) {
+        } else if (args.length == 4 && (args[0].equalsIgnoreCase("military") || args[0].equalsIgnoreCase("army")) && args[1].equalsIgnoreCase("dispatch")) {
             for (String s : List.of("WEAPONS_FREE", "SOLDIERS_ONLY", "CAPTURE_PREFERRED")) if (s.startsWith(args[3].toUpperCase())) out.add(s);
-        } else if (args.length == 3 && args[0].equalsIgnoreCase("military") && args[1].equalsIgnoreCase("approach")) {
+        } else if (args.length == 3 && (args[0].equalsIgnoreCase("military") || args[0].equalsIgnoreCase("army")) && args[1].equalsIgnoreCase("approach")) {
             for (String s : List.of("join", "loyal", "aside")) if (s.startsWith(args[2].toLowerCase())) out.add(s);
         } else if (args.length == 2 && (args[0].equalsIgnoreCase("tradition") || args[0].equalsIgnoreCase("traditions"))) {
             for (String sub : List.of("list", "info", "progress", "take", "founding", "replace", "visibility", "propose")) {

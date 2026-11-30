@@ -50,8 +50,4 @@ public final class CivilWar {
     public boolean involves(UUID factionId) {
         return loyalistId.equals(factionId) || rebelId.equals(factionId);
     }
-
-    public UUID otherSide(UUID factionId) {
-        return loyalistId.equals(factionId) ? rebelId : loyalistId;
-    }
 }

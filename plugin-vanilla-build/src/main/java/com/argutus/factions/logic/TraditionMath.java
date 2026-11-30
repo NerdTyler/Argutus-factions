@@ -1,8 +1,5 @@
 package com.argutus.factions.logic;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
-
 /**
  * Pure logic for Faction Traditions (SPEC addendum 2026-11-27, Phase 10;
  * rulings R34-R41). No Bukkit types - unit-testable.
@@ -297,12 +294,5 @@ public final class TraditionMath {
             case MASTER_MASONS -> "Template-building material bills x0.9; planner construction duration x0.85";
             case HALL_OF_THE_DEAD -> "Veteran training aura +25%; citizen strike-speed x0.9 (ModifierStack clamp still closes last)";
         };
-    }
-
-    /** All deed keys -> threshold, for progress displays. */
-    public static Map<String, Integer> deedThresholds() {
-        Map<String, Integer> out = new LinkedHashMap<>();
-        for (Trad t : Trad.values()) if (t.deedKey != null) out.put(t.deedKey, t.deedThreshold);
-        return out;
     }
 }

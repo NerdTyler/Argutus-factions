@@ -70,7 +70,6 @@ public final class FactionManager {
         public void addType(String t) { types = com.argutus.factions.logic.ReligiousWarMath.addType(types, t); }
         public boolean isReligious() { return hasType("RELIGIOUS"); }
         public boolean isReligiousOnly() { return isReligious() && !hasType("TERRITORIAL"); }
-        public boolean hasAppliedTerm(String t) { return com.argutus.factions.logic.ReligiousWarMath.hasType(appliedTerms, t); }
         public void addAppliedTerm(String t) { appliedTerms = com.argutus.factions.logic.ReligiousWarMath.addType(appliedTerms, t); }
         /** This faction's war score under the pair-key convention (A = first-sorted id). */
         public double scoreFor(String pairKey, UUID factionId) {
@@ -158,7 +157,6 @@ public final class FactionManager {
     private final Map<UUID, String> pendingLetterWars = new HashMap<>();
     public void setPendingLetterWar(UUID factionId, UUID targetId, String channel) { pendingLetterWars.put(factionId, targetId + "|" + channel); }
     public String consumePendingLetterWar(UUID factionId) { return pendingLetterWars.remove(factionId); }
-    public void clearPendingLetterWar(UUID factionId) { pendingLetterWars.remove(factionId); }
     /** Dispatch a declaration BY LETTER through ArgutusLetters (Tier 2 DECLARATION). Returns the letter id or null. */
     public String dispatchDeclarationLetter(org.bukkit.entity.Player sender, Faction from, Faction target, String channel) {
         String body = "Declaration of war from " + from.name() + " upon " + target.name()
@@ -208,7 +206,6 @@ public final class FactionManager {
     }
     /** Removes and returns the pending religious-war entry for a faction ("faithId|dual"), or null. */
     public String consumePendingReligiousWar(UUID factionId) { return pendingReligiousWars.remove(factionId); }
-    public void clearPendingReligiousWar(UUID factionId) { pendingReligiousWars.remove(factionId); }
 
     /** Total treasury charge for a religious declaration (declare cost + Call to the Faithful cost). */
     public double religiousDeclarationTotal(Faction f) {
@@ -308,6 +305,20 @@ public final class FactionManager {
     public Faction claimOwnerAt(String key) {
         UUID id = claimOwner.get(key);
         return id == null ? null : factions.get(id);
+    }
+
+    /**
+     * The live claim-owner index (claim key "world:cx:cz" -> owning faction
+     * id) — the same index claimOwnerAt reads, maintained incrementally on
+     * every claim change (registerLoaded, claim, unclaim, transfer, upkeep
+     * drop). Exposed for bulk readers such as the claim-map renderers, which
+     * previously rebuilt this index from every faction's claim set on every
+     * render (1.6.11). READ-ONLY for callers: mutate claims only through
+     * this manager's claim methods, or the index and the per-faction claim
+     * sets drift apart.
+     */
+    public Map<String, UUID> claimOwnerIndex() {
+        return claimOwner;
     }
 
     public Faction claimOwnerAt(Location loc) {

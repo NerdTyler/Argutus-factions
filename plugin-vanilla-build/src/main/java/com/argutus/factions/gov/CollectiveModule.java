@@ -53,5 +53,7 @@ public final class CollectiveModule implements GovernmentModule {
     public double dividendReserve() { return config.getDouble("governments.collective.dividend-reserve", 1000); }
     public int dividendTenureDays() { return config.getInt("governments.collective.dividend-tenure-days", 7); }
     public double hungerDrainFactor() { return config.getDouble("governments.collective.hunger-drain-factor", 0.8); }
-    public boolean sharedChests() { return config.getBoolean("collective.shared-chests", true); }
+    // The collective.shared-chests config key is read directly by
+    // ProtectionListener; there is deliberately no module accessor for it
+    // (a duplicate accessor here went uncalled and was removed in 1.6.11).
 }

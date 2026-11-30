@@ -77,6 +77,9 @@ public final class ArgutusFactions extends JavaPlugin {
 
         FCommand command = new FCommand(this);
         this.fcommand = command;
+        // v1.6.10 (flow-train audit NEW-3): FCommand listens for quits to
+        // clear its per-player confirm/challenge state.
+        getServer().getPluginManager().registerEvents(command, this);
         menu = new com.argutus.factions.gui.FactionMenu(this);
         getServer().getPluginManager().registerEvents(menu, this);
         if (getCommand("f") != null) {

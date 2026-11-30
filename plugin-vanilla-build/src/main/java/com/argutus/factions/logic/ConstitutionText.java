@@ -6,7 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The article table (v1.4.0). Six books, 2-4 short player-readable
+ * The article table (v1.4.0). SPEC: "CONSTITUTIONS — implementation
+ * (v1.4.0)" addendum. Six books, 2-4 short player-readable
  * articles per book, generated from the government. Article ids are
  * stable slugs; the eternity-clause ids from ConstitutionMath
  * (elections, jury-trial, no-status-crimes, tenets, compensation-floor,

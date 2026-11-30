@@ -14,6 +14,8 @@ import java.util.UUID;
  * rendering, symbol assignment and claim-list formatting, shared by the
  * /f hub GUI (Claim Map panel) and the text commands (/f map, /f claims)
  * so both surfaces always show the same picture.
+ * SPEC: Core systems (land claims) — this is the read/render layer over
+ * the claim state FactionManager maintains.
  *
  * Reads the same claim state Crown's BlueMap political layer renders:
  * each Faction's claims() set of "world:cx:cz" chunk keys (chunk coords),

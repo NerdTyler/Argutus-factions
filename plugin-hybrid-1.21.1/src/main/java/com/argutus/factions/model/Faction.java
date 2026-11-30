@@ -152,7 +152,6 @@ public final class Faction {
     public boolean open() { return open; }
     public void setOpen(boolean open) { this.open = open; }
     public long createdAt() { return createdAt; }
-    public void setCreatedAt(long createdAt) { this.createdAt = createdAt; }
 
     public boolean hasHome() { return hasHome; }
     public String homeWorld() { return homeWorld; }
@@ -290,7 +289,6 @@ public final class Faction {
     public void setHeirUuid(java.util.UUID v) { this.heirUuid = v; }
     public long interimSince() { return interimSince; }
     public void setInterimSince(long v) { this.interimSince = v; }
-    public boolean inInterim(long now) { return interimSince > 0 && now >= interimSince; }
     public boolean successionNoticeSent() { return successionNoticeSent; }
     public void setSuccessionNoticeSent(boolean v) { this.successionNoticeSent = v; }
     public boolean successionVotePending() { return successionVotePending; }
@@ -329,9 +327,6 @@ public final class Faction {
     public void setLastConsensusFailedAt(long v) { this.lastConsensusFailedAt = v; }
     public TraditionSlot traditionAt(int slot) { for (TraditionSlot t : traditions) if (t.slot() == slot) return t; return null; }
     public boolean holdsTradition(String traditionId) { for (TraditionSlot t : traditions) if (t.traditionId().equalsIgnoreCase(traditionId)) return true; return false; }
-    /** The founding tradition is the slot acquired via FOUNDING (slot 0 at creation), if still held. */
-    public TraditionSlot foundingTradition() { for (TraditionSlot t : traditions) if ("FOUNDING".equals(t.via())) return t; return null; }
-
     public int memberCount() { return members.size(); }
     public int claimCount() { return claims.size(); }
 

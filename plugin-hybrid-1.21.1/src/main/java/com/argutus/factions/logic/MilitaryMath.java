@@ -175,11 +175,6 @@ public final class MilitaryMath {
         return plotWeight > regimeWeight;
     }
 
-    /** A General joining a plot personally contributes the largest single officer bloc. */
-    public static double generalAlignmentWeight(int officersTotal) {
-        return officersTotal <= 0 ? 0.9 : 0.9 / officersTotal * Math.max(1, officersTotal / 3.0);
-    }
-
     /** Executing a captured OFFICER is a worse atrocity class than executing enlisted (ledger multiplier). */
     public static double officerExecutionInfamyMultiplier(Rank rank) {
         return isOfficer(rank) ? 1.5 : 1.0;

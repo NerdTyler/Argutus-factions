@@ -3,7 +3,9 @@ package com.argutus.factions.gui;
 import com.argutus.factions.ArgutusFactions;
 import com.argutus.factions.FactionManager;
 import com.argutus.factions.gov.GovernmentModule;
+import com.argutus.factions.logic.AmendFlow;
 import com.argutus.factions.logic.ClaimMap;
+import com.argutus.factions.logic.DiplomacyForm;
 import com.argutus.factions.logic.GuiAccess;
 import com.argutus.factions.logic.GuiMath;
 import com.argutus.factions.model.Faction;
@@ -19,8 +21,10 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.AnvilInventory;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
@@ -58,10 +62,18 @@ public final class FactionMenu implements Listener {
         HUB, FACTION_LIST, FACTION_INFO, MEMBERS, MEMBER_DETAIL, PICKER,
         TREASURY, AMOUNT, SETTAX, CLAIMS, CLAIMS_LIST, CLAIM_MAP, GOVERNMENT, GOV_LIST,
         GOV_DETAIL, TITLES, DOCTRINES, DIPLOMACY, RELATION, POLITICS,
-        SPY_ACTIONS, SPY_TARGETS, VOTE, INFO, CONFIRM, MILITARY, WAR_ORDERS, COUP_APPROACH, TRADITIONS, DIPLOMACY_FORM, LETTER_CHANNEL
+        SPY_ACTIONS, SPY_TARGETS, VOTE, INFO, CONFIRM, MILITARY, WAR_ORDERS, COUP_APPROACH, TRADITIONS, DIPLOMACY_FORM, LETTER_CHANNEL,
+        // v1.6.4 parity panels: war goals, settlement terms, tradition slot
+        // replacement picker, and the three-step dispatch wizard (V3/V4/V7/V8).
+        WAR_GOALS, SETTLEMENT, TRADITION_REPLACE, DISPATCH_ROE, DISPATCH_TARGET, DISPATCH_COMMAND
     }
 
-    public enum AnvilMode { CREATE, RENAME, DESC, SECEDE }
+    public enum AnvilMode {
+        CREATE, RENAME, DESC, SECEDE,
+        // v1.6.4 parity anvils: exact-value paths for the preset/step-limited
+        // GUI twins (V5/V6) and free-text legs (V2/V3/V4/V10/V8).
+        AMEND, TAX, AMOUNT_DEPOSIT, AMOUNT_WITHDRAW, PATROL, GOAL_DETAIL, INDEMNITY, DISPATCH_TARGET, DISPATCH_COMMANDER
+    }
 
     public static final class Holder implements InventoryHolder {
         final Panel panel;
@@ -70,6 +82,7 @@ public final class FactionMenu implements Listener {
         UUID targetFaction;
         String mode;    // picker mode / amount mode / spy action id
         String payload; // gov id for GOV_DETAIL
+        Panel origin;   // v1.6.8: the panel a PICKER was opened from (its true Back parent)
 
         Holder(Panel panel) {
             this.panel = panel;
@@ -106,6 +119,17 @@ public final class FactionMenu implements Listener {
     private final NamespacedKey actionKey;
     private final Map<UUID, ConfirmState> confirms = new HashMap<>();
     private final Map<UUID, InfoState> infos = new HashMap<>();
+
+    // v1.6.4 parity wizard state (per player, transient):
+    /** AMEND two-stage state (v1.6.8: an AmendFlow - closing the anvil clears it). */
+    private final AmendFlow amendFlow = new AmendFlow();
+    /** GOAL_DETAIL context: {target faction id, goal name}. */
+    private final Map<UUID, String[]> goalPicks = new HashMap<>();
+    /** Dispatch wizard draft: order, then ROE, then target (V8). */
+    private record DispatchDraft(String order, String roe, String target) {
+    }
+
+    private final Map<UUID, DispatchDraft> dispatchDrafts = new HashMap<>();
 
     public FactionMenu(ArgutusFactions plugin) {
         this.plugin = plugin;
@@ -195,6 +219,16 @@ public final class FactionMenu implements Listener {
 
     /** Fill a 54-slot list inventory: content rows 0-44, nav row with prev/back/next. */
     private void fillList(Inventory inv, List<ItemStack> items, int page) {
+        fillList(inv, items, page, "Back to the previous panel.");
+    }
+
+    /**
+     * v1.6.8 (GUI-flow): the page item's lore names the list's REAL back
+     * destination - it used to hard-code "Back to the faction hub" on
+     * every list, which was wrong for any list whose Back lands on a
+     * parent panel (Claims, Traditions, Spy Missions, the ROE step...).
+     */
+    private void fillList(Inventory inv, List<ItemStack> items, int page, String backLore) {
         int p = GuiMath.clampPage(page, items.size(), PAGE_SIZE);
         List<ItemStack> slice = GuiMath.pageSlice(items, p, PAGE_SIZE);
         for (int i = 0; i < slice.size(); i++) {
@@ -205,7 +239,7 @@ public final class FactionMenu implements Listener {
             inv.setItem(45, item(Material.ARROW, "&e< Previous page", List.of(), "nav:prev"));
         }
         inv.setItem(49, item(Material.PAPER, "&ePage " + (p + 1) + " of " + pages,
-                List.of("Back to the faction hub."), "nav:back"));
+                List.of(backLore), "nav:back"));
         if (p < pages - 1) {
             inv.setItem(53, item(Material.ARROW, "&eNext page >", List.of(), "nav:next"));
         }
@@ -253,6 +287,12 @@ public final class FactionMenu implements Listener {
             case TRADITIONS -> openTraditions(player, holder);
             case DIPLOMACY_FORM -> openDiplomacyForm(player, holder);
             case LETTER_CHANNEL -> openLetterChannel(player, holder);
+            case WAR_GOALS -> openWarGoals(player, holder);
+            case SETTLEMENT -> openSettlement(player, holder);
+            case TRADITION_REPLACE -> openTraditionReplace(player, holder);
+            case DISPATCH_ROE -> openDispatchRoe(player);
+            case DISPATCH_TARGET -> openDispatchTarget(player, holder);
+            case DISPATCH_COMMAND -> openDispatchCommand(player);
             case SPY_ACTIONS -> openSpyActions(player);
             case SPY_TARGETS -> openSpyTargets(player, holder);
             case VOTE -> openVote(player);
@@ -262,17 +302,29 @@ public final class FactionMenu implements Listener {
     }
 
     private Panel backTarget(Panel panel) {
+        // v1.6.8 (GUI-flow): Back returns to the panel the player actually
+        // came from. WAR_GOALS/SETTLEMENT and the declaration-form panels
+        // are entered from RELATION (they used to skip it to DIPLOMACY);
+        // CLAIMS_LIST from CLAIMS; WAR_ORDERS and COUP_APPROACH from
+        // MILITARY (they used to skip it to HUB / POLITICS); the dispatch
+        // wizard steps back ONE stage at a time. PICKER's parent varies
+        // (MEMBERS / POLITICS / GOVERNMENT) - route() honours holder.origin.
         return switch (panel) {
             case FACTION_INFO -> Panel.FACTION_LIST;
             case MEMBER_DETAIL, PICKER -> Panel.MEMBERS;
             case AMOUNT, SETTAX -> Panel.TREASURY;
-            case CLAIM_MAP -> Panel.CLAIMS;
+            case CLAIMS_LIST, CLAIM_MAP -> Panel.CLAIMS;
             case SPY_TARGETS -> Panel.SPY_ACTIONS;
-            case MILITARY, WAR_ORDERS -> Panel.HUB;
-            case COUP_APPROACH -> Panel.POLITICS;
+            case MILITARY -> Panel.HUB;
+            case WAR_ORDERS, COUP_APPROACH -> Panel.MILITARY;
             case TRADITIONS -> Panel.HUB;
-            case DIPLOMACY_FORM, LETTER_CHANNEL -> Panel.DIPLOMACY;
+            case DIPLOMACY_FORM, LETTER_CHANNEL -> Panel.RELATION;
             case RELATION -> Panel.DIPLOMACY;
+            case WAR_GOALS, SETTLEMENT -> Panel.RELATION;
+            case TRADITION_REPLACE -> Panel.TRADITIONS;
+            case DISPATCH_ROE -> Panel.WAR_ORDERS;
+            case DISPATCH_TARGET -> Panel.DISPATCH_ROE;
+            case DISPATCH_COMMAND -> Panel.DISPATCH_TARGET;
             case GOV_DETAIL -> Panel.GOV_LIST;
             default -> Panel.HUB;
         };
@@ -308,10 +360,16 @@ public final class FactionMenu implements Listener {
                 List.of("Coups, the Watch, spies, exile."), "panel:POLITICS"));
         inv.setItem(32, item(Material.IRON_SWORD, "&eMilitary & War",
                 List.of("Enlistment, ranks, payroll, postings, musters, dispatch, prestige" + (f.military().approachActive() ? " - THE APPROACH AWAITS" : "") + "."), "panel:MILITARY"));
+        inv.setItem(33, item(Material.WRITABLE_BOOK, "&eAmend Constitution",
+                List.of("Propose an amendment: name the article, then the text.",
+                        "Your government's amendment rule decides how it passes",
+                        "(decree, board/council vote, supermajority...) - the same",
+                        "handler as /f constitution amend <article> <text>."),
+                "anvil:AMEND"));
         inv.setItem(34, item(Material.WRITTEN_BOOK, "&eConstitution",
                 List.of("Read your faction's constitution (or /f constitution).",
                         f.constitution() != null && f.constitution().reviewPending()
-                                ? "&6Drafted by migration - read it once to clear the highlight." : "Amendments: /f constitution amend"),
+                                ? "&6Drafted by migration - read it once to clear the highlight." : "Amendments: use the Amend button (or /f constitution amend)"),
                 "do:constitution"));
         inv.setItem(36, item(Material.BOOK, "&eTraditions &7(" + f.traditions().size() + "/" + m().traditionSlots(f) + ")",
                 List.of("Who your faction IS: held traditions, deed progress,",
@@ -384,6 +442,66 @@ public final class FactionMenu implements Listener {
         lines.add("Composition: &f" + m().compositionOf(f).display()
                 + (f.compositionRace() != null ? " (" + f.compositionRace() + " "
                 + Math.round(f.compositionShare() * 100) + "%)" : ""));
+        // v1.6.4 (V14): the GUI overview now carries the FULL /f info field
+        // set - prestige/army/crisis, traditions (same visibility gate as the
+        // text leg), board/council, heir, constitution, succession, interim.
+        lines.add("Prestige: &f" + f.military().prestige()
+                + " (" + com.argutus.factions.logic.PrestigeMath.rating(f.military().prestige()) + ")"
+                + " &7| Army: &f" + f.military().activeSoldiers() + " standing"
+                + " &7| Crisis: &f" + f.military().crisisKind());
+        if (viewer != null && m().traditionsVisibleTo(f, viewer.getUniqueId())) {
+            StringBuilder tr = new StringBuilder();
+            for (var slot : f.traditions()) {
+                if (tr.length() > 0) {
+                    tr.append(", ");
+                }
+                var tt = com.argutus.factions.logic.TraditionMath.Trad.byId(slot.traditionId());
+                tr.append(tt != null ? tt.display : slot.traditionId());
+            }
+            lines.add("Traditions: &f" + (tr.length() == 0 ? "(none yet)" : tr.toString())
+                    + " &7(" + f.traditions().size() + "/" + m().traditionSlots(f) + " slots, "
+                    + com.argutus.factions.logic.TraditionMath.tierName(m().traditionPopulation(f)) + " tier)");
+        } else if (viewer != null) {
+            lines.add("Traditions: &8(hidden - this faction keeps its identity behind espionage)");
+        }
+        if ("oligarchy".equals(f.governmentId())) {
+            StringBuilder board = new StringBuilder();
+            for (UUID member : m().boardOf(f)) {
+                if (board.length() > 0) {
+                    board.append(", ");
+                }
+                board.append(FactionManager.nameOf(member));
+            }
+            lines.add("Board: &f" + board);
+        }
+        if ("technocracy".equals(f.governmentId()) && !f.council().isEmpty()) {
+            StringBuilder council = new StringBuilder();
+            for (UUID member : f.council()) {
+                if (council.length() > 0) {
+                    council.append(", ");
+                }
+                council.append(FactionManager.nameOf(member));
+            }
+            lines.add("Council: &f" + council);
+        }
+        lines.add("Heir: &f" + (f.heirUuid() == null ? "(none)" : FactionManager.nameOf(f.heirUuid()))
+                + " &7| Constitution: &f" + (f.constitution() == null ? "(none)"
+                : f.constitution().docKind() + " (" + f.constitution().adoptedVia() + ")"));
+        if (f.interimSince() > 0) {
+            lines.add("&eINTERIM: an officer council holds capped powers while the leader is absent.");
+        }
+        if (!f.successionHistory().isEmpty()) {
+            lines.add("Successions on record: &f" + f.successionHistory().size()
+                    + " &7(last by " + f.successionHistory().get(f.successionHistory().size() - 1).split("\\|")[3] + ")");
+        }
+        StringBuilder roster = new StringBuilder();
+        for (UUID member : f.members().keySet()) {
+            if (roster.length() > 0) {
+                roster.append(", ");
+            }
+            roster.append(FactionManager.nameOf(member)).append(" (").append(f.rankOf(member).display()).append(")");
+        }
+        lines.add("Members: &f" + roster);
         if (com.argutus.factions.logic.CompositionMath.nearLine(m().compositionOf(f), f.compositionShare(),
                 plugin.getConfig().getDouble("composition.near-line-band", 0.10))) {
             lines.add("&eNear the line: a few departures \u2014 or a single cure \u2014 could end your "
@@ -446,7 +564,7 @@ public final class FactionMenu implements Listener {
         if (items.isEmpty()) {
             items.add(item(Material.PAPER, "&7No factions exist yet", List.of("Found the first one from the hub."), null));
         }
-        fillList(inv, items, h.page);
+        fillList(inv, items, h.page, "Back to the faction hub.");
         h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
     }
 
@@ -466,6 +584,12 @@ public final class FactionMenu implements Listener {
         if (mine == null && f.open()) {
             inv.setItem(slot++, item(Material.LIME_WOOL, "&aJoin " + f.name(),
                     List.of("Open recruitment - click to join."), "do:join"));
+        } else if (mine == null) {
+            // v1.6.8 (GUI-flow): an invite-only faction showed a factionless
+            // visitor NO door and no explanation - the slot was just empty.
+            inv.setItem(slot, item(Material.PAPER, "&7Invite-only",
+                    List.of("This faction recruits by invite only -",
+                            "ask one of its members for an invite."), null));
         }
         if (mine != null && !mine.id().equals(f.id()) && GuiAccess.isLeader(mine.rankOf(player.getUniqueId()))) {
             inv.setItem(slot, item(Material.FILLED_MAP, "&eSet Relation",
@@ -510,7 +634,7 @@ public final class FactionMenu implements Listener {
             lore.add("Click for rank / kick / exile options.");
             items.add(head(member, "&e" + FactionManager.nameOf(member), lore, "member:" + member));
         }
-        fillList(inv, items, h.page);
+        fillList(inv, items, h.page, "Back to the faction hub.");
         h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
         Rank myRank = f.rankOf(player.getUniqueId());
         GovernmentModule gov = m().govOf(f);
@@ -519,8 +643,13 @@ public final class FactionMenu implements Listener {
                     List.of("Pick an online player to invite."), "picker:INVITE"));
         }
         if (GuiAccess.canEditDescription(myRank)) {
+            // v1.6.7 (FA-NEW-3): clearing is an explicit token on both
+            // legs - typing "clear" into this anvil reaches desc()'s
+            // clear branch, exactly like "/f desc clear" in text. The
+            // lore names it so the affordance is discoverable here.
             inv.setItem(50, item(Material.WRITABLE_BOOK, "&eSet Description",
-                    List.of("Current: " + (f.description().isEmpty() ? "(none)" : f.description())), "anvil:DESC"));
+                    List.of("Current: " + (f.description().isEmpty() ? "(none)" : f.description()),
+                            "&7Type &fclear &7in the anvil to remove it."), "anvil:DESC"));
         }
         if (GuiAccess.isLeader(myRank)) {
             inv.setItem(52, item(Material.NAME_TAG, "&eRename Faction",
@@ -545,7 +674,9 @@ public final class FactionMenu implements Listener {
         }
         Holder h = new Holder(Panel.MEMBER_DETAIL);
         h.targetPlayer = target;
-        Inventory inv = open(player, h, 27, "&6" + FactionManager.nameOf(target));
+        // v1.6.5 (N1): 36 slots - the military actions get their own row
+        // (slots 19-21) instead of sharing the rank/kick slot counter.
+        Inventory inv = open(player, h, 36, "&6" + FactionManager.nameOf(target));
         String targetName = FactionManager.nameOf(target);
         inv.setItem(4, head(target, "&e" + targetName,
                 List.of("Rank: &f" + data.rank.display(),
@@ -569,15 +700,34 @@ public final class FactionMenu implements Listener {
                 && f.traitors().getOrDefault(target, 0L) > System.currentTimeMillis()) {
             inv.setItem(slot++, item(Material.BARRIER, "&cExile Traitor",
                     List.of("Exile the marked traitor (14-day no-rejoin)."), "do:exile"));
-            inv.setItem(slot, item(Material.PAPER, "&ePardon Traitor",
+            inv.setItem(slot++, item(Material.PAPER, "&ePardon Traitor",
                     List.of("Lift the traitor mark."), "do:pardon"));
         }
-        inv.setItem(18, backItem(Panel.MEMBERS));
-        inv.setItem(26, closeItem());
+        // v1.6.4 (V9): military record actions get their GUI leg - the same
+        // /f military commend|approve|demote handlers (authority is enforced
+        // inside MilitaryRuntime, exactly as for the text leg).
+        // v1.6.5 (N1): the three actions render on their OWN row at fixed
+        // slots 19-21, unconditionally for a soldier target. They used to
+        // share the rank/kick slot counter under a slot<17 guard, so a full
+        // row (promote/demote/kick/exile/pardon + commend + approve) silently
+        // dropped Demote for exactly the target who needed it most.
+        var soldier = m().soldier(f, target);
+        if (soldier != null) {
+            inv.setItem(19, item(Material.IRON_SWORD, "&eCommend",
+                    List.of("Commend " + targetName + "'s service (+promotion score)."), "do:mil-commend"));
+            if (soldier.promotionApprovalPending()) {
+                inv.setItem(20, item(Material.GOLDEN_HELMET, "&eApprove Promotion",
+                        List.of("Approve the pending promotion past Captain (leader)."), "do:mil-approve"));
+            }
+            inv.setItem(21, item(Material.WOODEN_SWORD, "&cDemote",
+                    List.of("Demote for cause (the text default cause applies)."), "do:mil-demote"));
+        }
+        inv.setItem(27, backItem(Panel.MEMBERS));
+        inv.setItem(35, closeItem());
     }
 
     // ------------------------------------------------------------------
-    // Player picker (invite / elect / deputy / plant / exile / pardon)
+    // Player picker (invite / elect / deputy / plant / exile / pardon / heir)
     // ------------------------------------------------------------------
 
     private void openPicker(Player player, Holder holder) {
@@ -597,6 +747,7 @@ public final class FactionMenu implements Listener {
             case "PLANT" -> "&6Choose your plant";
             case "EXILE" -> "&6Exile a traitor";
             case "PARDON" -> "&6Pardon a traitor";
+            case "HEIR" -> "&6Name your heir";
             default -> "&6Pick a player";
         };
         Inventory inv = open(player, h, 54, title);
@@ -622,6 +773,18 @@ public final class FactionMenu implements Listener {
                         default -> "Click to flag as your plant in their NEXT faction.";
                     });
                     items.add(head(member, "&e" + FactionManager.nameOf(member), lore, "pick:" + member));
+                }
+            }
+            case "HEIR" -> {
+                // Same candidate rule as /f heir: a member, never yourself.
+                for (UUID member : sortedMembers(f)) {
+                    if (member.equals(player.getUniqueId())) {
+                        continue;
+                    }
+                    items.add(head(member, "&e" + FactionManager.nameOf(member),
+                            List.of("Rank: &f" + f.rankOf(member).display(),
+                                    "Click to name as your succession heir."),
+                            "pick:" + member));
                 }
             }
             case "EXILE", "PARDON" -> {
@@ -672,8 +835,18 @@ public final class FactionMenu implements Listener {
         inv.setItem(13, item(Material.IRON_INGOT, "&eWithdraw",
                 List.of("Your government's rules decide who may spend,",
                         "and whether it needs a vote."), "amountmode:withdraw"));
-        inv.setItem(15, item(Material.LEVER, "&eSet Tax Rate",
-                List.of("Current: " + Math.round(f.taxRate() * 100) + "%/week."), "panel:SETTAX"));
+        // v1.6.8 (GUI-flow): the button itself now signposts WHO decides -
+        // the explanation used to wait inside the SETTAX panel.
+        GovernmentModule treasuryGov = m().govOf(f);
+        List<String> taxLore = new ArrayList<>();
+        taxLore.add("Current: " + Math.round(f.taxRate() * 100) + "%/week.");
+        taxLore.add(treasuryGov == null ? "No government module."
+                : switch (treasuryGov.taxMode()) {
+                    case FIXED -> "Fixed by your government - it cannot be set.";
+                    case VOTE -> "Choosing a rate starts your government's vote.";
+                    case LEADER_INSTANT -> "The leader sets the rate.";
+                });
+        inv.setItem(15, item(Material.LEVER, "&eSet Tax Rate", taxLore, "panel:SETTAX"));
         inv.setItem(21, item(Material.PAPER, "&eYour Tax Projection",
                 List.of("What the weekly levy takes from YOU."), "info:tax"));
         if ("oligarchy".equals(f.governmentId())) {
@@ -716,6 +889,11 @@ public final class FactionMenu implements Listener {
         inv.setItem(17, item(Material.SUNFLOWER, "&eALL",
                 List.of(deposit ? "Deposit everything you carry." : "Withdraw the whole treasury."),
                 "amount:ALL"));
+        // v1.6.4 (V5): exact-value path - the presets stay for speed, but any
+        // positive amount the text leg accepts is now reachable in the GUI.
+        inv.setItem(22, item(Material.WRITABLE_BOOK, "&eCustom amount…",
+                List.of("Type any amount - exactly like /f " + (deposit ? "deposit" : "withdraw") + " <amount>."),
+                deposit ? "anvil:AMOUNT_DEPOSIT" : "anvil:AMOUNT_WITHDRAW"));
         inv.setItem(18, backItem(Panel.TREASURY));
         inv.setItem(26, closeItem());
     }
@@ -730,7 +908,13 @@ public final class FactionMenu implements Listener {
         Holder h = new Holder(Panel.SETTAX);
         Inventory inv = open(player, h, 27, "&6Set Tax Rate");
         if (gov == null) {
-            inv.setItem(13, item(Material.PAPER, "&cNo government", List.of(), null));
+            // v1.6.8 (GUI-flow): explain and give the way out - this early
+            // return used to strand the player on a nav-less screen.
+            inv.setItem(13, item(Material.PAPER, "&cNo government",
+                    List.of("This faction has no government module -",
+                            "its tax rate cannot be set."), null));
+            inv.setItem(18, backItem(Panel.TREASURY));
+            inv.setItem(26, closeItem());
             return;
         }
         if (gov.taxMode() == GovernmentModule.DecisionMode.FIXED) {
@@ -757,6 +941,11 @@ public final class FactionMenu implements Listener {
             inv.setItem(slot++, item(Material.LEVER, (current ? "&a" : "&e") + pct + "%",
                     List.of(current ? "Current rate." : "Set the tax rate to " + pct + "%."), "tax:" + pct));
         }
+        // v1.6.4 (V6): exact-value path - the ≤9 step buttons stay, but any
+        // percent inside the government's range is reachable, as in text.
+        inv.setItem(22, item(Material.WRITABLE_BOOK, "&eCustom percent…",
+                List.of("Type any percent - clamped to your government's range,",
+                        "exactly like /f settax <percent>."), "anvil:TAX"));
         inv.setItem(18, backItem(Panel.TREASURY));
         inv.setItem(26, closeItem());
     }
@@ -805,6 +994,14 @@ public final class FactionMenu implements Listener {
             inv.setItem(slot, item(Material.IRON_SWORD, "&cOverclaim",
                     List.of("Seize the enemy border chunk you stand on (war only)."), "do:overclaim"));
         }
+        if (!GuiAccess.canManageClaims(rank)) {
+            // v1.6.8 (GUI-flow): a plain member used to find the claim
+            // buttons simply absent and unexplained (the hub lore still
+            // promises "Claim land, set home, overclaim").
+            inv.setItem(22, item(Material.PAPER, "&7Officers manage claims",
+                    List.of("Claiming, unclaiming and setting the faction",
+                            "home are Officer+ work - ask an officer."), null));
+        }
         inv.setItem(27, backItem(Panel.HUB));
         inv.setItem(35, closeItem());
     }
@@ -818,30 +1015,28 @@ public final class FactionMenu implements Listener {
         Holder h = new Holder(Panel.CLAIMS_LIST);
         h.page = holder.page;
         Inventory inv = open(player, h, 54, "&6Claims of " + f.name());
-        List<String> claims = new ArrayList<>(f.claims());
-        claims.sort(String::compareTo);
+        // v1.6.4 (V13): unified on the text leg's derivation - ClaimMap.parseAll
+        // (sorted world -> cz -> cx, malformed keys skipped) + claimLine
+        // (full block range + centre). The old GUI sorted raw key strings
+        // lexicographically and hand-parsed, so the two lists diverged.
         List<ItemStack> items = new ArrayList<>();
         SimpleDateFormat date = new SimpleDateFormat("yyyy-MM-dd");
-        for (String key : claims) {
-            String[] parts = key.split(":");
+        for (ClaimMap.Coord c : ClaimMap.parseAll(f.claims())) {
             List<String> lore = new ArrayList<>();
-            if (parts.length == 3) {
-                lore.add("Chunk: " + parts[1] + ", " + parts[2] + " (blocks "
-                        + (Integer.parseInt(parts[1]) * 16) + ", " + (Integer.parseInt(parts[2]) * 16) + ")");
-            }
-            Long when = f.claimTimes().get(key);
+            lore.add(ClaimMap.claimLine(c));
+            Long when = f.claimTimes().get(c.key());
             if (when != null) {
                 lore.add("Claimed: " + date.format(new Date(when)));
             }
-            if (f.claimLords().containsKey(key)) {
-                lore.add("Fief of: " + FactionManager.nameOf(f.claimLords().get(key)));
+            if (f.claimLords().containsKey(c.key())) {
+                lore.add("Fief of: " + FactionManager.nameOf(f.claimLords().get(c.key())));
             }
-            items.add(item(Material.GRASS_BLOCK, "&e" + key, lore, null));
+            items.add(item(Material.GRASS_BLOCK, "&e" + c.key(), lore, null));
         }
         if (items.isEmpty()) {
             items.add(item(Material.PAPER, "&7No claims yet", List.of("Claim your first chunk from the Claims panel."), null));
         }
-        fillList(inv, items, h.page);
+        fillList(inv, items, h.page, "Back to Claims.");
         h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
     }
 
@@ -872,14 +1067,19 @@ public final class FactionMenu implements Listener {
         int halfW = ClaimMap.clampHalfWidth(plugin.getConfig().getInt("land.map-half-width", 4));
         int halfH = ClaimMap.clampHalfHeight(plugin.getConfig().getInt("land.map-half-height", 2));
         Map<UUID, String> names = new HashMap<>();
-        Map<UUID, java.util.Collection<String>> claimsByFaction = new HashMap<>();
         for (Faction f : m().factions().values()) {
             names.put(f.id(), f.name());
-            claimsByFaction.put(f.id(), f.claims());
         }
+        // 1.6.11: read the manager's maintained claim-owner index directly —
+        // this panel previously rebuilt it from every faction's claim set on
+        // every open (O(total claims) per render for a <=45-cell window).
         List<List<ClaimMap.Cell>> grid = ClaimMap.grid(world, ccx, ccz, halfW, halfH,
-                ClaimMap.ownerIndex(claimsByFaction), names);
+                m().claimOwnerIndex(), names);
         List<UUID> others = ClaimMap.otherFactions(grid, ownId, names);
+        Map<UUID, Integer> palette = new HashMap<>();
+        for (int i = 0; i < others.size(); i++) {
+            palette.put(others.get(i), i);
+        }
         int rows = grid.size();
         int cols = rows == 0 ? 0 : grid.get(0).size();
         int rowOffset = (5 - rows) / 2;
@@ -887,7 +1087,7 @@ public final class FactionMenu implements Listener {
         for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
                 inv.setItem((rowOffset + r) * 9 + colOffset + c,
-                        mapCellItem(grid.get(r).get(c), ownId, others));
+                        mapCellItem(grid.get(r).get(c), ownId, palette));
             }
         }
         List<String> info = new ArrayList<>();
@@ -901,11 +1101,16 @@ public final class FactionMenu implements Listener {
         inv.setItem(53, closeItem());
     }
 
-    private ItemStack mapCellItem(ClaimMap.Cell cell, UUID ownId, List<UUID> others) {
+    private ItemStack mapCellItem(ClaimMap.Cell cell, UUID ownId, Map<UUID, Integer> palette) {
         Material material = switch (cell.kind(ownId)) {
             case OWN -> Material.LIME_WOOL;
             case UNCLAIMED -> Material.LIGHT_GRAY_WOOL;
-            case OTHER -> MAP_PALETTE[Math.floorMod(others.indexOf(cell.ownerId()), MAP_PALETTE.length)];
+            // Palette position of the owner in ClaimMap's deterministic
+            // other-factions order, precomputed once per render (1.6.11;
+            // was a List.indexOf per cell). The -1 default keeps the old
+            // floorMod result for an owner outside the order (unreachable:
+            // every OTHER cell's owner is in the order by construction).
+            case OTHER -> MAP_PALETTE[Math.floorMod(palette.getOrDefault(cell.ownerId(), -1), MAP_PALETTE.length)];
         };
         ClaimMap.Coord coord = cell.coord();
         List<String> lore = new ArrayList<>();
@@ -961,6 +1166,18 @@ public final class FactionMenu implements Listener {
                             "Currently: " + (f.vampireWelcome() ? "ON - vampires welcome." : "OFF - no standing welcome."),
                             "Leader only - click to toggle."),
                     "do:vampiretoggle"));
+            // v1.6.4 (V1): the heir finally gets a GUI leg - same leader-only
+            // handler as /f heir (member target, never yourself).
+            inv.setItem(slot++, item(Material.WRITABLE_BOOK, "&eSuccession Heir",
+                    List.of("Current heir: &f" + (f.heirUuid() == null
+                                    ? "(none - the government fallback rule applies)"
+                                    : FactionManager.nameOf(f.heirUuid())),
+                            "Leader only - click to name an heir from your members."),
+                    "picker:HEIR"));
+            if (f.heirUuid() != null) {
+                inv.setItem(slot++, item(Material.BARRIER, "&cClear Heir",
+                        List.of("Remove the named heir; the fallback rule applies."), "do:heirclear"));
+            }
         }
         // Government-specific quick actions (visibility mirrors the commands).
         String govId = f.governmentId();
@@ -981,7 +1198,11 @@ public final class FactionMenu implements Listener {
                             + FactionManager.money(plugin.getConfig().getDouble("governments.monarchy.crown-cost", 1000)) + ")."),
                     "do:crown"));
         }
-        if (GuiAccess.govActionVisible(GuiAccess.GovAction.DEPUTY, govId)) {
+        // v1.6.4 (V17): display gating matches the handler - appointing the
+        // Deputy is leader-only in the text leg, so the picker is only SHOWN
+        // to the leader (it never granted power; now it does not imply it).
+        if (GuiAccess.govActionVisible(GuiAccess.GovAction.DEPUTY, govId)
+                && GuiAccess.isLeader(f.rankOf(player.getUniqueId()))) {
             inv.setItem(q++, item(Material.IRON_CHESTPLATE, "&eAppoint Deputy",
                     List.of("Current: " + (f.deputy() == null ? "none" : FactionManager.nameOf(f.deputy()))),
                     "picker:DEPUTY"));
@@ -1062,6 +1283,13 @@ public final class FactionMenu implements Listener {
         Holder h = new Holder(Panel.TITLES);
         Inventory inv = open(player, h, 27, "&6Choose your title");
         if (gov == null) {
+            // v1.6.8 (GUI-flow): explain and give the way out - this used to
+            // return having placed NOTHING: a blank, nav-less inventory.
+            inv.setItem(13, item(Material.PAPER, "&cNo government",
+                    List.of("This faction has no government module -",
+                            "it has no titles to choose from."), null));
+            inv.setItem(18, backItem(Panel.GOVERNMENT));
+            inv.setItem(26, closeItem());
             return;
         }
         int slot = 0;
@@ -1127,7 +1355,9 @@ public final class FactionMenu implements Listener {
                         "&aThe section L7 package: Crown legitimacy credit, reduced",
                         "&aopening exhaustion, the defender's honest warning - paid",
                         "&aonly if it arrives intact and honor is kept (section L7.4).",
-                        "Pick the channel next; the pouch carries the R61 warning."), "formletter:" + h.payload));
+                        "Pick the channel next; the pouch carries the R61 warning.",
+                        "&7You confirm the declaration after picking the channel -",
+                        "&7nothing is declared on the channel click itself."), "formletter:" + h.payload));
         inv.setItem(18, backItem(Panel.DIPLOMACY));
         inv.setItem(26, closeItem());
     }
@@ -1139,6 +1369,16 @@ public final class FactionMenu implements Listener {
         h.targetFaction = target.id();
         h.payload = holder.payload == null ? "plain" : holder.payload;
         Inventory inv = open(player, h, 27, "&6Letter channel to " + target.name());
+        // v1.6.8 (GUI-flow): the header restates WHAT is being declared -
+        // the war kind used to ride invisibly in the holder payload, and
+        // the channel click dispatched the declaration with no confirm.
+        // The click now leads to the shared confirm screen (which restates
+        // kind + channel again); this header says so up front.
+        inv.setItem(4, item(Material.PAPER, "&6Declaring " + DiplomacyForm.warKindLabel(h.payload)
+                        + " war on " + target.name() + " BY LETTER",
+                List.of("Pick the channel the declaration rides.",
+                        "&eNothing is declared yet: the confirm screen follows,",
+                        "&estating the war kind and the channel before you commit."), null));
         int slot = 10;
         for (String channel : com.argutus.factions.logic.DiplomacyForm.CHANNELS) {
             boolean guaranteed = com.argutus.factions.logic.DiplomacyForm.guaranteedChannel(channel);
@@ -1150,10 +1390,11 @@ public final class FactionMenu implements Listener {
                 lore.add("A real road, a real courier, a real risk -");
                 lore.add("and the full section L7 package if it arrives intact.");
             }
+            lore.add("&7Click: review this declaration on the confirm screen.");
             inv.setItem(slot++, item(guaranteed ? Material.ENDER_CHEST : Material.PAPER,
                     (guaranteed ? "&e" : "&6") + channel, lore, "letterchannel:" + channel + ":" + h.payload));
         }
-        inv.setItem(18, backItem(Panel.DIPLOMACY));
+        inv.setItem(18, backItem(Panel.RELATION));
         inv.setItem(26, closeItem());
     }
 
@@ -1179,16 +1420,17 @@ public final class FactionMenu implements Listener {
                         "Decision rule: " + com.argutus.factions.logic.TraditionMath.decisionRule(f.governmentId())
                                 + " | Legacy slot: " + (f.legacySlotEarned() ? "earned" : "not yet earned (feat)"),
                         "Visibility: " + f.traditionsVisibility() + " (R39)"), null));
-        // Held traditions - click a held tradition with a takeable replacement target cycles to replace choices below.
+        // Held traditions - v1.6.4 (V7): click a HELD tradition to open the
+        // replacement picker FOR THAT SLOT (the old flow hard-coded slot 0).
         for (var slot : f.traditions()) {
             var t = com.argutus.factions.logic.TraditionMath.Trad.byId(slot.traditionId());
             if (t == null) continue;
             items.add(item(Material.ENCHANTED_BOOK, "&aSlot " + slot.slot() + ": " + t.display,
                     List.of("&o\"" + t.flavor + "\"",
                             com.argutus.factions.logic.TraditionMath.effectSummary(t),
-                            "Acquired via " + slot.via() + ". To replace: click an AVAILABLE",
-                            "tradition below and choose this slot in chat-free flow -",
-                            "replacements run through the confirm screen."), null));
+                            "Acquired via " + slot.via() + ". Click to pick a replacement",
+                            "for THIS slot - replacements run through the confirm screen."),
+                    "traditionslot:" + slot.slot()));
         }
         // Available / gate-met / founding traditions - clickable takes.
         var ctx = m().traditionGateContext(f);
@@ -1207,7 +1449,7 @@ public final class FactionMenu implements Listener {
             String action = null;
             if (founding) { lore.add("&aFOUNDING PICK - click to found your identity on this."); action = "traditionfounding:" + t.id; }
             else if (takeable && f.traditions().size() < m().traditionSlots(f)) { lore.add("&aAVAILABLE - click to take it (your government's decision rule applies)."); action = "traditiontake:" + t.id; }
-            else if (takeable) { lore.add("&eTakeable, but no free slot - replacement (slot 0 shown; use /f tradition replace <slot> " + t.id + " for other slots):"); action = "traditionreplace:0:" + t.id; }
+            else if (takeable) { lore.add("&eTakeable, but no free slot - click a HELD tradition above and pick this as its replacement."); }
             else lore.add("&7Not yet earned - progress is the faction's own and always private.");
             items.add(item(takeable || founding ? Material.WRITABLE_BOOK : Material.BOOK,
                     (takeable || founding ? "&e" : "&7") + t.display, lore, action));
@@ -1216,10 +1458,70 @@ public final class FactionMenu implements Listener {
                 "&eVisibility: " + f.traditionsVisibility(),
                 List.of("R39: PUBLIC = anyone reads your held traditions in /f info;",
                         "HIDDEN = members only, outsiders need espionage. Leader only - click to toggle."), "traditionvisibility"));
+        // v1.6.4 (V12): the veto LIST gets its GUI leg (info:vetoes); release
+        // stays its own button so viewing never implies releasing.
         items.add(item(Material.OAK_SIGN, "&eFirst-refusal vetoes",
-                List.of("Your registered discoveries and their windows: /f veto",
-                        "Stand in a vetoed chunk and click to release YOUR veto there."), "vetorelease"));
-        fillList(inv, items, h.page);
+                List.of("Your registered discoveries and their windows -",
+                        "the same list /f veto prints. Click to view."), "info:vetoes"));
+        items.add(item(Material.BARRIER, "&cRelease veto here",
+                List.of("Release YOUR veto over the chunk you stand in",
+                        "(same as /f veto release)."), "vetorelease"));
+        fillList(inv, items, h.page, "Back to the faction hub.");
+        h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
+    }
+
+    /**
+     * v1.6.4 (V7): replacement picker for ONE held slot - every takeable,
+     * not-yet-held tradition, each carrying the existing confirm-routed
+     * traditionreplace:<slot>:<id> action. Any slot, not just slot 0.
+     */
+    private void openTraditionReplace(Player player, Holder holder) {
+        Faction f = m().factionOf(player.getUniqueId());
+        if (f == null) {
+            openHub(player);
+            return;
+        }
+        int slotIdx;
+        try {
+            slotIdx = Integer.parseInt(holder.mode == null ? "-1" : holder.mode);
+        } catch (NumberFormatException e) {
+            slotIdx = -1;
+        }
+        var current = slotIdx >= 0 ? f.traditionAt(slotIdx) : null;
+        if (current == null) {
+            openPanel(player, Panel.TRADITIONS, new Holder(Panel.TRADITIONS));
+            return;
+        }
+        Holder h = new Holder(Panel.TRADITION_REPLACE);
+        h.mode = String.valueOf(slotIdx);
+        h.page = holder.page;
+        Inventory inv = open(player, h, 54, "&6Replace slot " + slotIdx);
+        var ctx = m().traditionGateContext(f);
+        List<ItemStack> items = new ArrayList<>();
+        items.add(item(Material.ENCHANTED_BOOK, "&eReplacing slot " + slotIdx,
+                List.of("Current: &f" + current.traditionId(),
+                        "Pick the replacement below - the confirm screen follows,",
+                        "with the same cost and REPUDIATION rules as /f tradition replace."), null));
+        for (var t : com.argutus.factions.logic.TraditionMath.Trad.values()) {
+            if (f.holdsTradition(t.id)) {
+                continue;
+            }
+            boolean available = f.traditionAvailable().containsKey(t.id);
+            boolean takeable = available || com.argutus.factions.logic.TraditionMath.takeable(t, ctx, m().traditionProgressOf(f, t));
+            if (!takeable) {
+                continue;
+            }
+            items.add(item(Material.WRITABLE_BOOK, "&e" + t.display,
+                    List.of("&o\"" + t.flavor + "\"",
+                            com.argutus.factions.logic.TraditionMath.effectSummary(t),
+                            "Click to replace slot " + slotIdx + " with this tradition."),
+                    "traditionreplace:" + slotIdx + ":" + t.id));
+        }
+        if (items.size() == 1) {
+            items.add(item(Material.PAPER, "&7Nothing takeable yet",
+                    List.of("No earned tradition can replace this slot right now."), null));
+        }
+        fillList(inv, items, h.page, "Back to Traditions.");
         h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
     }
 
@@ -1253,7 +1555,7 @@ public final class FactionMenu implements Listener {
         if (items.isEmpty()) {
             items.add(item(Material.PAPER, "&7No other factions exist", List.of(), null));
         }
-        fillList(inv, items, h.page);
+        fillList(inv, items, h.page, "Back to the faction hub.");
         h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
     }
 
@@ -1272,6 +1574,17 @@ public final class FactionMenu implements Listener {
                 List.of("Government: " + m().governmentDisplay(target),
                         "Current relation: &f" + rel.name(),
                         "Leader only - your government's war rules apply."), null));
+        // v1.6.4 (V17): display gating now matches the handlers - every
+        // relation action is leader-only in the text leg, so non-leaders see
+        // the banner and a note instead of buttons that only error.
+        boolean leader = GuiAccess.isLeader(mine.rankOf(player.getUniqueId()));
+        if (!leader) {
+            inv.setItem(13, item(Material.PAPER, "&7Only the leader sets relations.",
+                    List.of("You can view the current relation above."), null));
+            inv.setItem(18, backItem(Panel.DIPLOMACY));
+            inv.setItem(26, closeItem());
+            return;
+        }
         int slot = 10;
         inv.setItem(slot++, item(Material.LIME_WOOL, "&aAlly",
                 List.of("Propose alliance (sets your side)."), "rel:ALLY"));
@@ -1297,15 +1610,101 @@ public final class FactionMenu implements Listener {
                 break;
             }
         }
-        // LIFT BLOCKADE settlement term (Blockades B8.4 door 1): shown while at war with the target.
+        // Settlement terms (v1.6.4, V3): the full term list - the six
+        // religious-war terms plus LIFT BLOCKADE with its indemnity path -
+        // lives on its own panel, shown while at war with the target.
         if (rel == Relation.ENEMY && m().warData(mine, target) != null) {
-            inv.setItem(17, item(Material.IRON_BARS, "&6Settlement: LIFT BLOCKADE",
-                    List.of("Winner's term, chosen BEFORE peace: lifts all YOUR",
-                            "blockades in this war. Indemnity: name one in chat via",
-                            "/f settlement LIFT_BLOCKADE <amount>, or click for none."), "rel:LIFTBLOCKADE"));
+            inv.setItem(17, item(Material.IRON_BARS, "&6Settlement Terms",
+                    List.of("Winner's terms, chosen BEFORE peace: the religious-war",
+                            "terms and LIFT BLOCKADE (with optional indemnity)."), "panel:SETTLEMENT"));
+        }
+        if (rel != Relation.ENEMY) {
+            // v1.6.4 (V4): territorial and dual declarations, and the limited
+            // war-goals flow - the text leg's full declare surface.
+            inv.setItem(19, item(Material.FILLED_MAP, "&eLimited War Goals",
+                    List.of("Declare a LIMITED war with a named goal (tribute,",
+                            "toll, stockpile, acknowledgment...) - the goal is",
+                            "recorded at declaration with its own casus belli."), "panel:WAR_GOALS"));
+            inv.setItem(20, item(Material.RED_BANNER, "&cDeclare TERRITORIAL War",
+                    List.of("A war for LAND: claims are the prize."), "rel:TWAR"));
+            inv.setItem(21, item(Material.ORANGE_BANNER, "&6Dual War: Religious + Territorial",
+                    List.of("Both flags at once - faith AND land."), "rel:DWAR"));
         }
         inv.setItem(18, backItem(Panel.DIPLOMACY));
         inv.setItem(26, closeItem());
+    }
+
+    /**
+     * v1.6.4 (V4): the limited war-goals GUI leg. Resource goals
+     * (TRIBUTE/EXPLOITATION/TOLL/STOCKPILE) need a free-text detail - typed
+     * in an anvil next; prestige goals declare straight from the confirm.
+     * Both dispatch into the SAME /f war goal handler the text leg uses.
+     */
+    private void openWarGoals(Player player, Holder holder) {
+        Faction target = holder.targetFaction == null ? null : m().byId(holder.targetFaction);
+        if (target == null) {
+            openPanel(player, Panel.DIPLOMACY, new Holder(Panel.DIPLOMACY));
+            return;
+        }
+        Holder h = new Holder(Panel.WAR_GOALS);
+        h.targetFaction = target.id();
+        Inventory inv = open(player, h, 27, "&6Limited war goals vs " + target.name());
+        inv.setItem(4, item(Material.WHITE_BANNER, "&6Limited war on " + target.name(),
+                List.of("A limited war is fought for ONE named goal, recorded",
+                        "at declaration with its own casus belli line.",
+                        "Leader only - your government's war rules apply."), null));
+        int slot = 10;
+        for (String goal : List.of("TRIBUTE", "EXPLOITATION", "TOLL", "STOCKPILE",
+                "ACKNOWLEDGMENT", "MONUMENT", "FLAG")) {
+            boolean resource = List.of("TRIBUTE", "EXPLOITATION", "TOLL", "STOCKPILE").contains(goal);
+            inv.setItem(slot++, item(resource ? Material.GOLD_INGOT : Material.WHITE_BANNER,
+                    "&eGoal: " + goal,
+                    List.of(resource
+                            ? "Resource goal - you name the target resource / route / warehouse next."
+                            : "Prestige goal - no detail needed; the confirm follows."), "goalpick:" + goal));
+        }
+        inv.setItem(18, backItem(Panel.DIPLOMACY));
+        inv.setItem(26, closeItem());
+    }
+
+    /**
+     * v1.6.4 (V3): settlement terms panel - all six religious-war terms plus
+     * LIFT BLOCKADE, plain or with a typed indemnity. Terms dispatch into
+     * the same /f settlement handler (which applies them to the war the
+     * viewer's faction is winning - identical semantics to the text leg).
+     */
+    private void openSettlement(Player player, Holder holder) {
+        Faction target = holder.targetFaction == null ? null : m().byId(holder.targetFaction);
+        if (target == null) {
+            openPanel(player, Panel.DIPLOMACY, new Holder(Panel.DIPLOMACY));
+            return;
+        }
+        Holder h = new Holder(Panel.SETTLEMENT);
+        h.targetFaction = target.id();
+        Inventory inv = open(player, h, 54, "&6Settlement terms");
+        inv.setItem(4, item(Material.IRON_BARS, "&6Settlement terms",
+                List.of("Terms are imposed by the WINNER's leader BEFORE peace.",
+                        "The handler applies them to the war you are winning -",
+                        "eligibility (score, faith, prisoners) is enforced there."), null));
+        int slot = 10;
+        for (String term : List.of("TEMPLE_HANDOVER", "HOLY_SITE_CUSTODIANSHIP", "FORCED_FREEDOM",
+                "FORCED_CONVERSION", "REPARATIONS", "PRISONER_RELEASE")) {
+            List<String> lore = new ArrayList<>();
+            lore.add("Religious-war term - winner's leader only.");
+            if (term.equals("FORCED_CONVERSION")) {
+                lore.add("Needs an OVERWHELMING victory (the handler enforces the score gate).");
+            }
+            if (term.equals("REPARATIONS")) {
+                lore.add("Moves the reparations sum via ArgutusFaith.");
+            }
+            inv.setItem(slot++, item(Material.PAPER, "&e" + term, lore, "setterm:" + term));
+        }
+        inv.setItem(slot++, item(Material.IRON_BARS, "&6LIFT BLOCKADE",
+                List.of("Lift all YOUR blockades in this war. No indemnity."), "setterm:LIFT_BLOCKADE"));
+        inv.setItem(slot, item(Material.WRITABLE_BOOK, "&6LIFT BLOCKADE with indemnity…",
+                List.of("Type the indemnity the loser pays your treasury."), "anvil:INDEMNITY"));
+        inv.setItem(45, backItem(Panel.DIPLOMACY));
+        inv.setItem(53, closeItem());
     }
 
     // ------------------------------------------------------------------
@@ -1334,16 +1733,34 @@ public final class FactionMenu implements Listener {
             }
         }
         inv.setItem(4, item(Material.PAPER, "&5Coups", coupLines, null));
+        // v1.6.8 (GUI-flow): display gating now matches the handlers, the
+        // V17 pattern Relation/Government got in 1.6.4 - this panel used
+        // to render every coup/espionage button to every rank and let the
+        // handlers refuse in chat. Each button below renders only for a
+        // rank the handler would accept (GuiAccess mirrors the rules).
+        Rank myRank = f.rankOf(player.getUniqueId());
+        boolean iLead = GuiAccess.isLeader(myRank);
         int slot = 19;
-        inv.setItem(slot++, item(Material.IRON_SWORD, "&cPalace Coup",
-                List.of("Officers gather secret support against the leader."), "do:couppalace"));
-        inv.setItem(slot++, item(Material.WOODEN_SWORD, "&cPopular Revolt",
-                List.of("Any member petitions against the leader."), "do:couprevolt"));
-        inv.setItem(slot++, item(Material.SHIELD, "&cNo-Confidence",
-                List.of("Junta officers only."), "do:coupnoconf"));
-        inv.setItem(slot++, item(Material.PAPER, "&eSign the Plot",
-                List.of("Secretly sign the active coup."), "do:coupsign"));
-        if (coup != null && coup.state() == com.argutus.factions.model.Coup.State.AWAITING_LEADER) {
+        if (GuiAccess.canPlotPalace(myRank)) {
+            inv.setItem(slot++, item(Material.IRON_SWORD, "&cPalace Coup",
+                    List.of("Officers gather secret support against the leader."), "do:couppalace"));
+        }
+        if (GuiAccess.canRevolt(myRank)) {
+            inv.setItem(slot++, item(Material.WOODEN_SWORD, "&cPopular Revolt",
+                    List.of("Any member petitions against the leader."), "do:couprevolt"));
+        }
+        if (GuiAccess.canNoConfidence(myRank, f.governmentId())) {
+            inv.setItem(slot++, item(Material.SHIELD, "&cNo-Confidence",
+                    List.of("Junta officers only."), "do:coupnoconf"));
+        }
+        if (GuiAccess.canSignPlot(coup != null
+                        && coup.state() == com.argutus.factions.model.Coup.State.GATHERING,
+                coup != null && player.getUniqueId().equals(coup.plotter()), iLead,
+                coup == null ? null : coup.route(), myRank)) {
+            inv.setItem(slot++, item(Material.PAPER, "&eSign the Plot",
+                    List.of("Secretly sign the active coup."), "do:coupsign"));
+        }
+        if (iLead && coup != null && coup.state() == com.argutus.factions.model.Coup.State.AWAITING_LEADER) {
             inv.setItem(slot++, item(Material.LIME_WOOL, "&aStep Down",
                     List.of("Leader: yield to the revolt."), "do:stepdown"));
             inv.setItem(slot++, item(Material.PAPER, "&eCall Confidence Vote",
@@ -1353,21 +1770,29 @@ public final class FactionMenu implements Listener {
         }
         slot = 28;
         boolean watchOn = f.watchEnabled();
-        inv.setItem(slot++, item(Material.SPYGLASS, watchOn ? "&aWatch: FUNDED" : "&7Watch: stood down",
-                List.of("Costs " + FactionManager.money(plugin.getConfig().getDouble("espionage.watch-daily-cost", 25))
-                                + "/day, +" + plugin.getConfig().getInt("espionage.watch-defence", 20) + " espionage defence.",
-                        "Active now: " + (plugin.politics().watchActive(f) ? "yes" : "no") + ". Officers+ toggle."),
-                "do:watchtoggle"));
-        inv.setItem(slot++, item(Material.ENDER_EYE, "&eSpy Missions",
-                List.of("Paid covert actions against other factions."), "panel:SPY_ACTIONS"));
-        inv.setItem(slot++, item(Material.WRITABLE_BOOK, "&ePlant an Infiltrator",
-                List.of("Flag one of your members as a plant."), "picker:PLANT"));
+        if (GuiAccess.canRunWatch(myRank)) {
+            inv.setItem(slot++, item(Material.SPYGLASS, watchOn ? "&aWatch: FUNDED" : "&7Watch: stood down",
+                    List.of("Costs " + FactionManager.money(plugin.getConfig().getDouble("espionage.watch-daily-cost", 25))
+                                    + "/day, +" + plugin.getConfig().getInt("espionage.watch-defence", 20) + " espionage defence.",
+                            "Active now: " + (plugin.politics().watchActive(f) ? "yes" : "no") + ". Officers+ toggle."),
+                    "do:watchtoggle"));
+        }
+        if (GuiAccess.canRunEspionage(myRank)) {
+            inv.setItem(slot++, item(Material.ENDER_EYE, "&eSpy Missions",
+                    List.of("Paid covert actions against other factions."), "panel:SPY_ACTIONS"));
+            inv.setItem(slot++, item(Material.WRITABLE_BOOK, "&ePlant an Infiltrator",
+                    List.of("Flag one of your members as a plant."), "picker:PLANT"));
+        }
         inv.setItem(slot++, item(Material.BOOK, "&eFile Spy Report",
                 List.of("Planted agents: file your intel report."), "do:spyreport"));
-        inv.setItem(slot++, item(Material.BARRIER, "&cExile Traitor",
-                List.of("Judge a marked traitor (leader only)."), "picker:EXILE"));
-        inv.setItem(slot, item(Material.PAPER, "&ePardon Traitor",
-                List.of("Lift a traitor mark (leader only)."), "picker:PARDON"));
+        // v1.6.8: traitor judgement is the leader's alone (exileOrPardon) -
+        // the pickers render only for the leader, like their handlers.
+        if (GuiAccess.canJudgeTraitors(myRank)) {
+            inv.setItem(slot++, item(Material.BARRIER, "&cExile Traitor",
+                    List.of("Judge a marked traitor."), "picker:EXILE"));
+            inv.setItem(slot, item(Material.PAPER, "&ePardon Traitor",
+                    List.of("Lift a traitor mark."), "picker:PARDON"));
+        }
         com.argutus.factions.model.CivilWar war = plugin.politics().civilWarOf(f);
         if (war != null) {
             Faction other = m().byId(war.loyalistId().equals(f.id()) ? war.rebelId() : war.loyalistId());
@@ -1427,6 +1852,10 @@ public final class FactionMenu implements Listener {
             inv.setItem(slot++, item(Material.BOOK, "&eTrain", List.of("Run a training cycle (+promotion score)."), "do:mil-train"));
             inv.setItem(slot++, item(Material.GRASS_BLOCK, "&eGarrison This Claim", List.of("Post yourself to the claim you stand in."), "do:mil-garrison"));
             inv.setItem(slot++, item(Material.COMPASS, "&eAnswer Muster", List.of("Answer an open muster call."), "do:mil-answer"));
+            // v1.6.4 (V10): patrol posting (named route, typed) + unpost.
+            inv.setItem(slot++, item(Material.MAP, "&ePost Patrol", List.of("Post yourself on a named patrol route (type it next)."), "anvil:PATROL"));
+            if (!s.postingKind().isEmpty())
+                inv.setItem(slot++, item(Material.BARRIER, "&cUnpost", List.of("Clear your current posting (" + s.postingKind() + " " + s.postingTarget() + ")."), "do:mil-unpost"));
         }
         if (s != null && s.status() == com.argutus.factions.model.Soldier.Status.RESERVE)
             inv.setItem(slot++, item(Material.YELLOW_WOOL, "&eRecall to Service", List.of("Declared war only; returns at muster-out rank."), "do:mil-recall"));
@@ -1453,15 +1882,161 @@ public final class FactionMenu implements Listener {
         if (def.isEmpty()) def.add("No garrison postings - expected defenders come from REAL postings only.");
         inv.setItem(4, item(Material.SHIELD, "&6Expected Defenders", def, null));
         int slot = 19;
-        for (String order : List.of("DEFEND", "PATROL", "RAID", "ESCORT", "GARRISON_RELIEF")) {
-            inv.setItem(slot++, item(Material.IRON_SWORD, "&eDispatch " + order, List.of("ROE: soldiers-only (change via /f military dispatch).", "Party = all active soldiers, capped by commander rank.", "Orders carry YOUR name into the ledger."), "do:mil-dispatch-" + order));
+        // v1.6.8 (GUI-flow): dispatch and muster render only for those the
+        // handlers accept - the faction leader or an enlisted military
+        // officer (MilitaryRuntime's own rule). Everyone else gets the
+        // explanation instead of buttons that only error in chat.
+        var mySoldier = m().soldier(f, player.getUniqueId());
+        boolean canCommand = GuiAccess.canCommandArmy(f.leader().equals(player.getUniqueId()),
+                mySoldier != null && com.argutus.factions.logic.MilitaryMath.isOfficer(mySoldier.rank()));
+        if (canCommand) {
+            for (String order : List.of("DEFEND", "PATROL", "RAID", "ESCORT", "GARRISON_RELIEF")) {
+                inv.setItem(slot++, item(Material.IRON_SWORD, "&eDispatch " + order, List.of("You pick the ROE, the target and the commander next -", "the full /f military dispatch surface (v1.6.4 parity).", "Party = all active soldiers, capped by commander rank.", "Orders carry YOUR name into the ledger."), "do:mil-dispatch-" + order));
+            }
+            inv.setItem(slot++, item(Material.BELL, "&eCall Muster", List.of("Alerts every enlisted member (GUI + login notice)."), "do:mil-muster"));
+        } else {
+            inv.setItem(slot, item(Material.PAPER, "&7Orders are issued by command",
+                    List.of("Dispatch and muster belong to the faction leader",
+                            "or an enlisted officer of the army."), null));
         }
-        inv.setItem(slot++, item(Material.BELL, "&eCall Muster", List.of("Alerts every enlisted member (GUI + login notice)."), "do:mil-muster"));
         List<String> reps = new ArrayList<>();
         for (String r : f.military().reports()) reps.add(r);
         if (reps.isEmpty()) reps.add("No after-action reports yet.");
         inv.setItem(49, item(Material.WRITTEN_BOOK, "&eAfter-Action Reports", reps, null));
+        // v1.6.4 (V11): the parties list gets its GUI leg - same lines the
+        // text leg prints for /f military parties.
+        List<String> parties = new ArrayList<>();
+        for (var p : f.military().parties()) parties.add(p.order() + " -> " + p.target() + " ROE " + p.roe() + ", " + p.members().size() + " soldiers, ordered by " + p.issuerName() + " [" + p.status() + "]");
+        if (parties.isEmpty()) parties.add("No war parties.");
+        inv.setItem(50, item(Material.MAP, "&eWar Parties", parties, null));
         finish(inv, h);
+    }
+
+    // ------------------------------------------------------------------
+    // Dispatch wizard (v1.6.4, V8): ROE -> target -> commander, then the
+    // confirm dispatches through the same /f military dispatch handler.
+    // ------------------------------------------------------------------
+
+    private void openDispatchRoe(Player player) {
+        DispatchDraft draft = dispatchDrafts.get(player.getUniqueId());
+        if (draft == null) {
+            openPanel(player, Panel.WAR_ORDERS, new Holder(Panel.WAR_ORDERS));
+            return;
+        }
+        Holder h = new Holder(Panel.DISPATCH_ROE);
+        Inventory inv = open(player, h, 27, "&6Dispatch " + draft.order() + " - rules of engagement");
+        inv.setItem(4, item(Material.IRON_SWORD, "&6Dispatch " + draft.order(),
+                List.of("Step 1 of 3: the rules of engagement.",
+                        "The same three ROE the text leg accepts."), null));
+        inv.setItem(11, item(Material.RED_WOOL, "&cWEAPONS_FREE",
+                List.of("Engage any enemy on sight."), "disproe:WEAPONS_FREE"));
+        inv.setItem(13, item(Material.YELLOW_WOOL, "&eSOLDIERS_ONLY",
+                List.of("Fight soldiers only - the old GUI default."), "disproe:SOLDIERS_ONLY"));
+        inv.setItem(15, item(Material.LIME_WOOL, "&aCAPTURE_PREFERRED",
+                List.of("Take prisoners where possible."), "disproe:CAPTURE_PREFERRED"));
+        inv.setItem(18, backItem(Panel.WAR_ORDERS));
+        inv.setItem(26, closeItem());
+    }
+
+    private void openDispatchTarget(Player player, Holder holder) {
+        Faction f = m().factionOf(player.getUniqueId());
+        DispatchDraft draft = dispatchDrafts.get(player.getUniqueId());
+        if (f == null || draft == null) {
+            openPanel(player, Panel.WAR_ORDERS, new Holder(Panel.WAR_ORDERS));
+            return;
+        }
+        Holder h = new Holder(Panel.DISPATCH_TARGET);
+        h.page = holder.page;
+        Inventory inv = open(player, h, 54, "&6Dispatch " + draft.order() + " - target");
+        List<ItemStack> items = new ArrayList<>();
+        items.add(item(Material.PAPER, "&6Step 2 of 3: the target",
+                List.of("ROE: &f" + draft.roe() + ". Pick a claim below, or type",
+                        "any target - exactly like the text leg's free target."), null));
+        String capital = m().militaryRuntime().capitalClaim(f);
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        if (capital != null && !capital.isEmpty()) {
+            items.add(item(Material.NETHER_STAR, "&6Capital claim (the old default)",
+                    List.of(capital), "disptarget:" + capital));
+            seen.add(capital);
+        }
+        for (ClaimMap.Coord c : ClaimMap.parseAll(f.claims())) {
+            if (seen.add(c.key())) {
+                items.add(item(Material.GRASS_BLOCK, "&e" + c.key(),
+                        List.of(ClaimMap.claimLine(c)), "disptarget:" + c.key()));
+            }
+        }
+        fillList(inv, items, h.page, "Back to the ROE step.");
+        h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
+        inv.setItem(50, item(Material.WRITABLE_BOOK, "&eType a target instead",
+                List.of("Any target string - an enemy claim key, a place, a road."), "anvil:DISPATCH_TARGET"));
+    }
+
+    private void openDispatchCommand(Player player) {
+        DispatchDraft draft = dispatchDrafts.get(player.getUniqueId());
+        if (draft == null) {
+            openPanel(player, Panel.WAR_ORDERS, new Holder(Panel.WAR_ORDERS));
+            return;
+        }
+        Holder h = new Holder(Panel.DISPATCH_COMMAND);
+        Inventory inv = open(player, h, 27, "&6Dispatch " + draft.order() + " - commander");
+        inv.setItem(4, item(Material.IRON_CHESTPLATE, "&6Dispatch " + draft.order(),
+                List.of("Step 3 of 3: the field commander.",
+                        "Order: &f" + draft.order() + " &7| ROE: &f" + draft.roe(),
+                        "Target: &f" + draft.target(),
+                        "No commander = you lead in person, as the text default."), null));
+        inv.setItem(11, item(Material.LIME_WOOL, "&aDispatch - no citizen commander",
+                List.of("You lead; the confirm follows."), "dispgo"));
+        inv.setItem(15, item(Material.WRITABLE_BOOK, "&eName a citizen commander…",
+                List.of("Type the citizen commander's name (NPCs hook resolves it)."), "anvil:DISPATCH_COMMANDER"));
+        inv.setItem(18, backItem(Panel.WAR_ORDERS));
+        inv.setItem(26, closeItem());
+    }
+
+    /** Final dispatch step: the confirm carries the full order, then dispatches. */
+    private void finishDispatch(Player player, String commander) {
+        DispatchDraft draft = dispatchDrafts.get(player.getUniqueId());
+        if (draft == null || draft.roe() == null || draft.target() == null) {
+            openPanel(player, Panel.WAR_ORDERS, new Holder(Panel.WAR_ORDERS));
+            return;
+        }
+        List<String> lines = new ArrayList<>();
+        lines.add("ROE: &f" + draft.roe() + " &7| Target: &f" + draft.target());
+        lines.add("Commander: &f" + (commander == null || commander.isBlank() ? "(you lead)" : commander));
+        lines.add("Party = all active soldiers, capped by commander rank.");
+        lines.add("Orders carry YOUR name into the ledger.");
+        lines.add("Risk: a present leader/officer is a body on the field - killable and capturable.");
+        askConfirm(player, "Dispatch " + draft.order(), lines,
+                () -> {
+                    dispatchDrafts.remove(player.getUniqueId());
+                    if (commander == null || commander.isBlank()) {
+                        act(player, "military", "dispatch", draft.order(), draft.roe(), draft.target());
+                    } else {
+                        act(player, "military", "dispatch", draft.order(), draft.roe(), draft.target(), commander);
+                    }
+                    reopen(player, Panel.WAR_ORDERS);
+                }, Panel.WAR_ORDERS);
+    }
+
+    /** v1.6.4 (V4): a goal pick - resource goals type their detail next. */
+    private void handleGoalPick(Player player, Holder holder, String goal) {
+        Faction target = holder.targetFaction == null ? null : m().byId(holder.targetFaction);
+        if (target == null) {
+            openPanel(player, Panel.DIPLOMACY, new Holder(Panel.DIPLOMACY));
+            return;
+        }
+        if (List.of("TRIBUTE", "EXPLOITATION", "TOLL", "STOCKPILE").contains(goal)) {
+            goalPicks.put(player.getUniqueId(), new String[]{target.id().toString(), goal});
+            openAnvil(player, AnvilMode.GOAL_DETAIL, "&6War goal: " + goal,
+                    "Name the target resource / route / warehouse");
+            return;
+        }
+        askConfirm(player, "Declare LIMITED war on " + target.name(),
+                List.of("Goal: &f" + goal + " &7- a limited war, recorded at declaration",
+                        "with its own casus belli line. Leader only."),
+                () -> {
+                    act(player, "war", target.name(), "goal", goal);
+                    reopen(player, Panel.DIPLOMACY);
+                }, Panel.DIPLOMACY);
     }
     private void openCoupApproach(Player player) {
         Holder h = new Holder(Panel.COUP_APPROACH);
@@ -1513,7 +2088,7 @@ public final class FactionMenu implements Listener {
         if (items.isEmpty()) {
             items.add(item(Material.PAPER, "&7No other factions exist", List.of(), null));
         }
-        fillList(inv, items, h.page);
+        fillList(inv, items, h.page, "Back to Spy Missions.");
         h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
     }
 
@@ -1591,7 +2166,7 @@ public final class FactionMenu implements Listener {
     }
 
     /** Build the read-only info pages (same data the chat commands print). */
-    private void openInfoKey(Player player, String key) {
+    private void openInfoKey(Player player, String key, Panel fromPanel) {
         Faction f = m().factionOf(player.getUniqueId());
         if (f == null) {
             openHub(player);
@@ -1619,7 +2194,10 @@ public final class FactionMenu implements Listener {
                     lines.add(" - " + FactionManager.nameOf(member) + ": "
                             + FactionManager.money(data == null ? 0 : data.lifetimeContribution) + " contributed");
                 }
-                showInfo(player, "&eThe Board", lines, Panel.GOVERNMENT);
+                // v1.6.8: Board/Council buttons live on BOTH the Treasury
+                // and Government panels - Back returns to the one used.
+                showInfo(player, "&eThe Board", lines,
+                        fromPanel == Panel.TREASURY ? Panel.TREASURY : Panel.GOVERNMENT);
             }
             case "council" -> {
                 List<String> lines = new ArrayList<>();
@@ -1632,7 +2210,8 @@ public final class FactionMenu implements Listener {
                         lines.add(" - " + FactionManager.nameOf(member) + ": total level " + (level < 0 ? "?" : level));
                     }
                 }
-                showInfo(player, "&eThe Council", lines, Panel.GOVERNMENT);
+                showInfo(player, "&eThe Council", lines,
+                        fromPanel == Panel.TREASURY ? Panel.TREASURY : Panel.GOVERNMENT);
             }
             case "composition" -> {
                 com.argutus.factions.model.CompositionStatus status = m().compositionOf(f);
@@ -1663,6 +2242,34 @@ public final class FactionMenu implements Listener {
                             + "fire-resistant rebirth - and holy ground burns you.");
                 }
                 showInfo(player, "&eComposition", lines, Panel.GOVERNMENT);
+            }
+            case "vetoes" -> {
+                // v1.6.4 (V12): the /f veto list, verbatim data - held
+                // discoveries with window state, plus the blocking-here line.
+                List<String> lines = new ArrayList<>();
+                long now = System.currentTimeMillis();
+                int shown = 0;
+                for (var d : m().claimDiscoveries()) {
+                    if (!d.heldBy(f.id(), player.getUniqueId())) {
+                        continue;
+                    }
+                    shown++;
+                    lines.add("&e" + d.claimKey() + " &7charter " + d.charterId() + " - window "
+                            + (d.windowRunning(now) ? "&arunning until " + new java.util.Date(d.windowEndsAt()) : "&cclosed")
+                            + (d.released() ? " &7(released)" : ""));
+                }
+                if (shown == 0) {
+                    lines.add("&7You hold no registered discoveries. (Crown registers them when a charter records a discovery.)");
+                }
+                String here = FactionManager.chunkKey(player.getLocation().getWorld().getName(),
+                        player.getLocation().getBlockX() >> 4, player.getLocation().getBlockZ() >> 4);
+                var blocking = m().activeClaimVeto(here, f.id(), player.getUniqueId());
+                if (blocking != null) {
+                    lines.add("&cThe chunk you stand in is under " + m().holderDisplay(blocking)
+                            + "'s first refusal - claims are refused until the window lapses.");
+                }
+                lines.add("&7Release: the Release button on the Traditions panel (or /f veto release).");
+                showInfo(player, "&eFirst-Refusal Vetoes", lines, Panel.TRADITIONS);
             }
             default -> openHub(player);
         }
@@ -1747,12 +2354,169 @@ public final class FactionMenu implements Listener {
                 act(player, "secede", input);
                 reopen(player, Panel.GOVERNMENT);
             }
+            case AMEND -> {
+                // v1.6.4 (V2): two-stage - article first, then the text
+                // (a single "article text…" input also works in one step).
+                // v1.6.8: the staged article lives in AmendFlow, and closing
+                // the anvil clears it (onInventoryClose) - ESC-ing stage 2
+                // used to leave it staged, so the player's NEXT amend input
+                // was silently dispatched as THIS article's text.
+                String stored = amendFlow.take(player.getUniqueId());
+                if (stored == null) {
+                    String[] combined = AmendFlow.splitCombined(input);
+                    if (combined != null) {
+                        player.closeInventory();
+                        act(player, "constitution", "amend", combined[0], combined[1]);
+                        reopen(player, Panel.HUB);
+                    } else {
+                        String article = input.toLowerCase();
+                        amendFlow.stage(player.getUniqueId(), article);
+                        m().msg(player, "&eArticle &f" + article + "&e - now type the amendment text.");
+                        Bukkit.getScheduler().runTask(plugin, () -> {
+                            if (player.isOnline()) {
+                                openAnvil(player, AnvilMode.AMEND, "&6Amendment text for " + article, "Amendment text");
+                            }
+                        });
+                    }
+                    return;
+                }
+                player.closeInventory();
+                act(player, "constitution", "amend", stored, input);
+                reopen(player, Panel.HUB);
+            }
+            case TAX -> {
+                player.closeInventory();
+                act(player, "settax", input);
+                reopen(player, Panel.TREASURY);
+            }
+            case AMOUNT_DEPOSIT, AMOUNT_WITHDRAW -> {
+                // v1.6.4 (V5): exact amounts through the same doAmount path
+                // the presets use (including the empty-the-treasury confirm).
+                boolean deposit = holder.mode == AnvilMode.AMOUNT_DEPOSIT;
+                double amount;
+                try {
+                    amount = Double.parseDouble(input.replace(",", ""));
+                } catch (NumberFormatException e) {
+                    m().msg(player, "&cBad amount: " + input);
+                    return;
+                }
+                if (amount <= 0) {
+                    m().msg(player, "&cAmount must be positive.");
+                    return;
+                }
+                player.closeInventory();
+                doAmount(player, deposit, amount);
+            }
+            case PATROL -> {
+                player.closeInventory();
+                act(player, "military", "post", "patrol", input);
+                reopen(player, Panel.MILITARY);
+            }
+            case GOAL_DETAIL -> {
+                String[] pick = goalPicks.remove(player.getUniqueId());
+                player.closeInventory();
+                if (pick == null) {
+                    reopen(player, Panel.DIPLOMACY);
+                    return;
+                }
+                Faction target = m().byId(UUID.fromString(pick[0]));
+                if (target == null) {
+                    reopen(player, Panel.DIPLOMACY);
+                    return;
+                }
+                String goal = pick[1];
+                askConfirm(player, "Declare LIMITED war on " + target.name(),
+                        List.of("Goal: &f" + goal + " &7- " + input,
+                                "The goal is recorded at declaration with its own casus belli line."),
+                        () -> {
+                            act(player, "war", target.name(), "goal", goal, input);
+                            reopen(player, Panel.DIPLOMACY);
+                        }, Panel.DIPLOMACY);
+            }
+            case INDEMNITY -> {
+                // v1.6.5 (V18 residual): the indemnity form confirms in-panel
+                // like its sibling settlement buttons (setterm:, the plain
+                // LIFTBLOCKADE relation button) - it was the one settlement
+                // path that dispatched on first entry.
+                player.closeInventory();
+                askConfirm(player, "Settlement term: LIFT BLOCKADE",
+                        List.of("Indemnity: &f" + input + " &7- the loser pays it to your treasury.",
+                                "Chosen BEFORE peace - the handler applies it to the war you are winning.",
+                                "Only the WINNER's leader may impose terms."),
+                        () -> {
+                            act(player, "settlement", "LIFT_BLOCKADE", input);
+                            reopen(player, Panel.DIPLOMACY);
+                        }, Panel.DIPLOMACY);
+            }
+            case DISPATCH_TARGET -> {
+                DispatchDraft draft = dispatchDrafts.get(player.getUniqueId());
+                player.closeInventory();
+                if (draft == null) {
+                    reopen(player, Panel.WAR_ORDERS);
+                    return;
+                }
+                dispatchDrafts.put(player.getUniqueId(), new DispatchDraft(draft.order(), draft.roe(), input));
+                reopen(player, Panel.DISPATCH_COMMAND);
+            }
+            case DISPATCH_COMMANDER -> {
+                player.closeInventory();
+                finishDispatch(player, input);
+            }
         }
     }
 
     // ------------------------------------------------------------------
     // Click routing
     // ------------------------------------------------------------------
+
+    /**
+     * v1.6.8 (GUI-flow): closing an AMEND anvil without submitting drops
+     * the staged article, so it can never swallow a later input. The
+     * clear is deferred one tick and skipped when an AMEND anvil is
+     * open again by then - stage 1 hands over to the stage-2 anvil by
+     * opening it, which fires this very event for the stage-1 anvil.
+     */
+    @EventHandler
+    public void onInventoryClose(InventoryCloseEvent event) {
+        if (!(event.getInventory().getHolder() instanceof AnvilHolder holder)
+                || holder.mode != AnvilMode.AMEND) {
+            return;
+        }
+        if (!(event.getPlayer() instanceof Player player)) {
+            return;
+        }
+        UUID id = player.getUniqueId();
+        if (!amendFlow.hasStaged(id)) {
+            return;
+        }
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            Inventory top = player.getOpenInventory().getTopInventory();
+            boolean stillAmending = top.getHolder() instanceof AnvilHolder ah
+                    && ah.mode == AnvilMode.AMEND;
+            if (!stillAmending) {
+                amendFlow.clear(id);
+            }
+        });
+    }
+
+    /**
+     * v1.6.10 (flow-train audit NEW-3): nothing armed survives relog.
+     * Confirm/info state, the goal pick, dispatch drafts and any staged
+     * AMEND article are dropped on quit - the onInventoryClose AMEND
+     * clearing rule extended to every per-player map this menu holds.
+     * (Verified inert before the fix: each entry was overwritten on
+     * re-entry and none could commit; the lifecycle is now explicit
+     * instead of accidental.)
+     */
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        UUID id = event.getPlayer().getUniqueId();
+        confirms.remove(id);
+        infos.remove(id);
+        goalPicks.remove(id);
+        dispatchDrafts.remove(id);
+        amendFlow.clear(id);
+    }
 
     @EventHandler
     public void onDrag(InventoryDragEvent event) {
@@ -1792,7 +2556,22 @@ public final class FactionMenu implements Listener {
             return;
         }
         if (action.equals("nav:back")) {
-            openPanel(player, backTarget(holder.panel), new Holder(backTarget(holder.panel)));
+            // v1.6.8 (GUI-flow): the parent panel gets the CURRENT holder's
+            // context (target faction/player, mode, payload) - RELATION,
+            // WAR_GOALS and friends need their target to render at all.
+            // A PICKER backs to the panel it was opened from (its origin),
+            // not always to MEMBERS.
+            Panel back = backTarget(holder.panel);
+            if (holder.panel == Panel.PICKER && holder.origin != null) {
+                back = holder.origin;
+            }
+            Holder h = new Holder(back);
+            h.targetFaction = holder.targetFaction;
+            h.targetPlayer = holder.targetPlayer;
+            h.mode = holder.mode;
+            h.payload = holder.payload;
+            h.origin = holder.origin;
+            openPanel(player, back, h);
             return;
         }
         if (action.equals("nav:prev") || action.equals("nav:next")) {
@@ -1805,7 +2584,8 @@ public final class FactionMenu implements Listener {
         }
         if (action.equals("nav:infoback")) {
             InfoState state = infos.get(player.getUniqueId());
-            openPanel(player, state == null ? Panel.HUB : state.back(), new Holder(Panel.HUB));
+            Panel back = state == null ? Panel.HUB : state.back();
+            openPanel(player, back, new Holder(back));
             return;
         }
         if (action.equals("confirm:yes")) {
@@ -1818,7 +2598,19 @@ public final class FactionMenu implements Listener {
         }
         if (action.equals("confirm:no")) {
             ConfirmState state = confirms.remove(player.getUniqueId());
-            openPanel(player, state == null ? Panel.HUB : state.back(), new Holder(Panel.HUB));
+            // v1.6.9 (GUI-flow re-audit NEW-1): the holder handed over must
+            // BE the panel being opened. This site used to pass
+            // Holder(Panel.HUB) for every back panel, so the landed panel's
+            // holder claimed to be the HUB and its own Back resolved
+            // backTarget(HUB) - wrong for every back panel whose parent is
+            // not the HUB (WAR_ORDERS -> MILITARY above all). Every opener
+            // currently rebuilds its own holder, which masked the lie;
+            // nav:infoback already builds new Holder(back) - the cancel
+            // path now matches it, for every panel a confirm can return
+            // to (WAR_ORDERS, DIPLOMACY, DOCTRINES, TRADITIONS, POLITICS,
+            // TREASURY, MEMBERS, CLAIMS, GOVERNMENT, HUB).
+            Panel back = state == null ? Panel.HUB : state.back();
+            openPanel(player, back, new Holder(back));
             return;
         }
         if (action.startsWith("panel:")) {
@@ -1849,6 +2641,10 @@ public final class FactionMenu implements Listener {
         if (action.startsWith("picker:")) {
             Holder h = new Holder(Panel.PICKER);
             h.mode = action.substring("picker:".length());
+            // v1.6.8: remember where the picker was opened from, so its
+            // Back returns there (Politics/Government pickers used to
+            // back to MEMBERS regardless).
+            h.origin = holder.panel;
             openPanel(player, Panel.PICKER, h);
             return;
         }
@@ -1907,6 +2703,54 @@ public final class FactionMenu implements Listener {
             handleRelation(player, holder, action.substring("rel:".length()));
             return;
         }
+        if (action.startsWith("goalpick:")) {
+            handleGoalPick(player, holder, action.substring("goalpick:".length()));
+            return;
+        }
+        if (action.startsWith("setterm:")) {
+            String term = action.substring("setterm:".length());
+            Faction target = holder.targetFaction == null ? null : m().byId(holder.targetFaction);
+            askConfirm(player, "Settlement term: " + term,
+                    List.of("Chosen BEFORE peace - the handler applies it to the war you are winning.",
+                            "Only the WINNER's leader may impose terms."),
+                    () -> {
+                        act(player, "settlement", term);
+                        reopen(player, Panel.DIPLOMACY);
+                    }, Panel.DIPLOMACY);
+            return;
+        }
+        if (action.startsWith("traditionslot:")) {
+            Holder h = new Holder(Panel.TRADITION_REPLACE);
+            h.mode = action.substring("traditionslot:".length());
+            openPanel(player, Panel.TRADITION_REPLACE, h);
+            return;
+        }
+        if (action.startsWith("disproe:")) {
+            DispatchDraft draft = dispatchDrafts.get(player.getUniqueId());
+            if (draft == null) {
+                openPanel(player, Panel.WAR_ORDERS, new Holder(Panel.WAR_ORDERS));
+                return;
+            }
+            dispatchDrafts.put(player.getUniqueId(),
+                    new DispatchDraft(draft.order(), action.substring("disproe:".length()), null));
+            openPanel(player, Panel.DISPATCH_TARGET, new Holder(Panel.DISPATCH_TARGET));
+            return;
+        }
+        if (action.startsWith("disptarget:")) {
+            DispatchDraft draft = dispatchDrafts.get(player.getUniqueId());
+            if (draft == null) {
+                openPanel(player, Panel.WAR_ORDERS, new Holder(Panel.WAR_ORDERS));
+                return;
+            }
+            dispatchDrafts.put(player.getUniqueId(),
+                    new DispatchDraft(draft.order(), draft.roe(), action.substring("disptarget:".length())));
+            openPanel(player, Panel.DISPATCH_COMMAND, new Holder(Panel.DISPATCH_COMMAND));
+            return;
+        }
+        if (action.equals("dispgo")) {
+            finishDispatch(player, null);
+            return;
+        }
         if (action.startsWith("spyaction:")) {
             Holder h = new Holder(Panel.SPY_TARGETS);
             h.mode = action.substring("spyaction:".length());
@@ -1918,7 +2762,7 @@ public final class FactionMenu implements Listener {
             return;
         }
         if (action.startsWith("info:")) {
-            openInfoKey(player, action.substring("info:".length()));
+            openInfoKey(player, action.substring("info:".length()), holder.panel);
             return;
         }
         if (action.startsWith("anvil:")) {
@@ -1929,6 +2773,15 @@ public final class FactionMenu implements Listener {
                 case DESC -> openAnvil(player, mode, "&6Faction description",
                         f == null || f.description().isEmpty() ? "Description" : f.description());
                 case SECEDE -> openAnvil(player, mode, "&6Name your new faction", "New faction name");
+                case AMEND -> openAnvil(player, mode, "&6Amend: article id first", "Article id (e.g. i.1) - or 'article text…'");
+                case TAX -> openAnvil(player, mode, "&6Set tax rate", "Percent, e.g. 12");
+                case AMOUNT_DEPOSIT -> openAnvil(player, mode, "&6Deposit - type an amount", "Amount, e.g. 1250");
+                case AMOUNT_WITHDRAW -> openAnvil(player, mode, "&6Withdraw - type an amount", "Amount, e.g. 1250");
+                case PATROL -> openAnvil(player, mode, "&6Patrol route", "Route name");
+                case GOAL_DETAIL -> openAnvil(player, mode, "&6War goal detail", "Name the target resource / route / warehouse");
+                case INDEMNITY -> openAnvil(player, mode, "&6LIFT BLOCKADE indemnity", "Amount, e.g. 500");
+                case DISPATCH_TARGET -> openAnvil(player, mode, "&6Dispatch target", "Target (claim key or place)");
+                case DISPATCH_COMMANDER -> openAnvil(player, mode, "&6Citizen commander", "Citizen commander name");
             }
             return;
         }
@@ -1945,6 +2798,18 @@ public final class FactionMenu implements Listener {
                                 "Casus belli evidence will be shown in chat.",
                                 "Treasury is charged on declaration."),
                         () -> { act(player, "war", target.name(), "religious"); reopen(player, Panel.DIPLOMACY); }, Panel.DIPLOMACY);
+            } else if (kind.equals("territorial")) {
+                askConfirm(player, "Declare TERRITORIAL war on " + target.name(),
+                        List.of("A war for LAND: claims are the prize.",
+                                "Your government may turn this into a vote instead.",
+                                "&7Instant form: entered as what it was - the section L7.6 ambush stigma is the price of speed."),
+                        () -> { act(player, "war", target.name(), "territorial"); reopen(player, Panel.DIPLOMACY); }, Panel.DIPLOMACY);
+            } else if (kind.equals("dual")) {
+                askConfirm(player, "Declare RELIGIOUS + TERRITORIAL war on " + target.name(),
+                        List.of("Both flags at once - faith AND land.",
+                                "Needs ArgutusFaith and a religious casus belli for the faith half.",
+                                "&7Instant form: entered as what it was - the section L7.6 ambush stigma is the price of speed."),
+                        () -> { act(player, "war", target.name(), "religious", "territorial"); reopen(player, Panel.DIPLOMACY); }, Panel.DIPLOMACY);
             } else {
                 askConfirm(player, "Declare war on " + target.name(),
                         List.of("War enables PvP and overclaiming between your factions.",
@@ -1967,21 +2832,55 @@ public final class FactionMenu implements Listener {
             String kind = parts.length > 1 ? parts[1] : "plain";
             Faction target = holder.targetFaction == null ? null : m().byId(holder.targetFaction);
             if (target == null) { openPanel(player, Panel.DIPLOMACY, new Holder(Panel.DIPLOMACY)); return; }
-            if (kind.equals("religious")) act(player, "war", target.name(), "religious", "letter", channel);
-            else act(player, "war", target.name(), "letter", channel);
-            reopen(player, Panel.DIPLOMACY);
+            // v1.6.8 (GUI-flow, the audit's LARGE): the channel click used
+            // to DECLARE on the spot - the one destructive action in the
+            // plugin that skipped the shared confirm, with the war kind
+            // never printed on the committing screen. It now goes through
+            // the same confirm as every INSTANT declaration, restating
+            // kind + channel; the dispatch args are DiplomacyForm's.
+            String targetName = target.name();
+            askConfirm(player, DiplomacyForm.letterConfirmTitle(targetName, kind),
+                    DiplomacyForm.letterConfirmLines(kind, channel),
+                    () -> {
+                        act(player, DiplomacyForm.letterDeclarationArgs(targetName, kind, channel));
+                        reopen(player, Panel.DIPLOMACY);
+                    }, Panel.DIPLOMACY);
             return;
         }
         if (action.startsWith("traditiontake:")) {
             String id = action.substring("traditiontake:".length());
-            act(player, "tradition", "take", id);
-            reopen(player, Panel.TRADITIONS);
+            var trad = com.argutus.factions.logic.TraditionMath.Trad.byId(id);
+            // v1.6.8 (GUI-flow): TAKE confirms like REPLACE does - the
+            // lesser change (replace) used to confirm while taking and
+            // founding dispatched on the click.
+            askConfirm(player, "Take tradition: " + (trad != null ? trad.display : id),
+                    List.of(trad != null
+                                    ? com.argutus.factions.logic.TraditionMath.effectSummary(trad)
+                                    : "Take this tradition for your faction.",
+                            "Your government's decision rule applies - the same",
+                            "handler as /f tradition take."),
+                    () -> {
+                        act(player, "tradition", "take", id);
+                        reopen(player, Panel.TRADITIONS);
+                    }, Panel.TRADITIONS);
             return;
         }
         if (action.startsWith("traditionfounding:")) {
             String id = action.substring("traditionfounding:".length());
-            act(player, "tradition", "founding", id);
-            reopen(player, Panel.TRADITIONS);
+            var trad = com.argutus.factions.logic.TraditionMath.Trad.byId(id);
+            // v1.6.8 (GUI-flow): the FOUNDING pick defines the faction's
+            // identity - it confirms, with the REPUDIATION stakes named.
+            askConfirm(player, "Found your identity on " + (trad != null ? trad.display : id),
+                    List.of("FOUNDING PICK - this tradition defines who your faction IS.",
+                            "Replacing a founding tradition later can trigger REPUDIATION",
+                            "(R37): a crisis input and a Crown legitimacy event.",
+                            trad != null
+                                    ? com.argutus.factions.logic.TraditionMath.effectSummary(trad)
+                                    : "The same handler as /f tradition founding."),
+                    () -> {
+                        act(player, "tradition", "founding", id);
+                        reopen(player, Panel.TRADITIONS);
+                    }, Panel.TRADITIONS);
             return;
         }
         if (action.startsWith("traditionreplace:")) {
@@ -2028,6 +2927,7 @@ public final class FactionMenu implements Listener {
                 Holder h = new Holder(Panel.PICKER);
                 h.mode = "INVITE";
                 h.page = holder.page;
+                h.origin = holder.origin;
                 reopen(player, Panel.PICKER, h);
             }
             case "ELECT" -> {
@@ -2036,6 +2936,10 @@ public final class FactionMenu implements Listener {
             }
             case "DEPUTY" -> {
                 act(player, "deputy", name);
+                reopen(player, Panel.GOVERNMENT);
+            }
+            case "HEIR" -> {
+                act(player, "heir", name);
                 reopen(player, Panel.GOVERNMENT);
             }
             case "PLANT" -> {
@@ -2070,6 +2974,20 @@ public final class FactionMenu implements Listener {
         } else {
             amount = Double.parseDouble(value);
         }
+        doAmount(player, deposit, amount);
+    }
+
+    /**
+     * v1.6.4 (V5): the single amount path - presets, ALL, and the custom
+     * anvil amount all land here, so the empty-the-treasury confirm and the
+     * command dispatch are identical for every entry point.
+     */
+    private void doAmount(Player player, boolean deposit, double amount) {
+        Faction f = m().factionOf(player.getUniqueId());
+        if (f == null) {
+            openHub(player);
+            return;
+        }
         if (amount <= 0) {
             m().msg(player, deposit ? "&cYou have nothing to deposit." : "&cThe treasury is empty.");
             return;
@@ -2096,6 +3014,31 @@ public final class FactionMenu implements Listener {
             return;
         }
         String name = target.name();
+        // v1.6.4 (V4): territorial and dual declarations ride the same form
+        // choice as plain/religious when Letters is present.
+        if ((relation.equals("TWAR") || relation.equals("DWAR")) && m().lettersHook().present()) {
+            Holder h = new Holder(Panel.DIPLOMACY_FORM);
+            h.targetFaction = target.id();
+            h.payload = relation.equals("DWAR") ? "dual" : "territorial";
+            openPanel(player, Panel.DIPLOMACY_FORM, h);
+            return;
+        }
+        if (relation.equals("TWAR") || relation.equals("DWAR")) {
+            boolean dual = relation.equals("DWAR");
+            askConfirm(player, "Declare " + (dual ? "RELIGIOUS + TERRITORIAL" : "TERRITORIAL") + " war on " + name,
+                    List.of(dual ? "A war for faith AND land - both flags at once."
+                                    : "A war for LAND: claims are the prize.",
+                            "Your government may turn this into a vote instead."),
+                    () -> {
+                        if (dual) {
+                            act(player, "war", name, "religious", "territorial");
+                        } else {
+                            act(player, "war", name, "territorial");
+                        }
+                        reopen(player, Panel.DIPLOMACY);
+                    }, Panel.DIPLOMACY);
+            return;
+        }
         if (relation.equals("RWAR") && m().lettersHook().present()) {
             Holder h = new Holder(Panel.DIPLOMACY_FORM);
             h.targetFaction = target.id();
@@ -2114,20 +3057,20 @@ public final class FactionMenu implements Listener {
                     }, Panel.DIPLOMACY);
             return;
         }
-        if (relation.equals("LIFTBLOCKADE")) {
-            askConfirm(player, "Settlement term: LIFT BLOCKADE vs " + name,
-                    List.of("Chosen BEFORE peace. Lifts all YOUR blockades in this war.",
-                            "No indemnity on a click - name one via /f settlement LIFT_BLOCKADE <amount>.",
-                            "Only the WINNER's leader may impose terms."),
+        // v1.6.8 (GUI-flow): the dead LIFT-BLOCKADE relation branch is
+        // gone - no button ever emitted it; the settlement panel's
+        // setterm path (with its confirm) is the one live route.
+        if (relation.equals("JOINWAR")) {
+            // v1.6.8 (GUI-flow): joining another faction's religious war
+            // confirms like every other war commitment in this plugin.
+            askConfirm(player, "Answer the Call to the Faithful",
+                    List.of("Join " + name + "'s religious war as a co-religionist.",
+                            "Your faction enters the war at their side -",
+                            "a commitment, not a gesture."),
                     () -> {
-                        act(player, "settlement", "LIFT_BLOCKADE");
+                        act(player, "joinwar", name);
                         reopen(player, Panel.DIPLOMACY);
                     }, Panel.DIPLOMACY);
-            return;
-        }
-        if (relation.equals("JOINWAR")) {
-            act(player, "joinwar", name);
-            reopen(player, Panel.DIPLOMACY);
             return;
         }
         if (relation.equals("WAR") && m().lettersHook().present()) {
@@ -2314,11 +3257,31 @@ public final class FactionMenu implements Listener {
                         act(player, "rite");
                         reopen(player, Panel.GOVERNMENT);
                     }, Panel.GOVERNMENT);
+            case "heirclear" -> {
+                act(player, "heir", "clear");
+                reopen(player, Panel.GOVERNMENT);
+            }
             case "mil-enlist" -> { act(player, "military", "enlist"); reopen(player, Panel.MILITARY); }
             case "mil-discharge" -> { act(player, "military", "discharge"); reopen(player, Panel.MILITARY); }
             case "mil-recall" -> { act(player, "military", "recall"); reopen(player, Panel.MILITARY); }
             case "mil-train" -> { act(player, "military", "train"); reopen(player, Panel.MILITARY); }
             case "mil-answer" -> { act(player, "military", "answer"); reopen(player, Panel.MILITARY); }
+            // v1.6.4 (V9): member-detail military actions.
+            case "mil-commend", "mil-approve", "mil-demote" -> {
+                if (holder.targetPlayer != null) {
+                    String sub = switch (verb) {
+                        case "mil-commend" -> "commend";
+                        case "mil-approve" -> "approve";
+                        default -> "demote";
+                    };
+                    act(player, "military", sub, FactionManager.nameOf(holder.targetPlayer));
+                }
+                Holder h = new Holder(Panel.MEMBER_DETAIL);
+                h.targetPlayer = holder.targetPlayer;
+                reopen(player, Panel.MEMBER_DETAIL, h);
+            }
+            // v1.6.4 (V10): clear the current posting.
+            case "mil-unpost" -> { act(player, "military", "unpost"); reopen(player, Panel.MILITARY); }
             case "mil-merc" -> { act(player, "mercenary"); reopen(player, Panel.MILITARY); }
             case "mil-muster" -> { act(player, "military", "muster"); reopen(player, Panel.WAR_ORDERS); }
             case "mil-garrison" -> {
@@ -2395,10 +3358,13 @@ public final class FactionMenu implements Listener {
             }
             default -> {
                 if (verb.startsWith("mil-dispatch-")) {
+                    // v1.6.4 (V8): the dispatch wizard - ROE, target and
+                    // commander are all picked, so the GUI runs the SAME
+                    // dispatch surface as /f military dispatch (the old
+                    // button hard-coded SOLDIERS_ONLY + capital + no commander).
                     String order = verb.substring("mil-dispatch-".length());
-                    askConfirm(player, "Dispatch " + order,
-                            List.of("ROE soldiers-only; your name enters the ledger as the ordering authority.", "Risk: a present leader/officer is a body on the field - killable and capturable."),
-                            () -> { act(player, "military", "dispatch", order, "SOLDIERS_ONLY", f == null ? "" : m().militaryRuntime().capitalClaim(f)); reopen(player, Panel.WAR_ORDERS); }, Panel.WAR_ORDERS);
+                    dispatchDrafts.put(player.getUniqueId(), new DispatchDraft(order, null, null));
+                    openPanel(player, Panel.DISPATCH_ROE, new Holder(Panel.DISPATCH_ROE));
                 } else if (verb.startsWith("mil-approach-")) {
                     act(player, "military", "approach", verb.substring("mil-approach-".length()).toLowerCase());
                     reopen(player, Panel.HUB);

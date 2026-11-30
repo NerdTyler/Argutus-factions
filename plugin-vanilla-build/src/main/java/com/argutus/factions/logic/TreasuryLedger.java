@@ -39,11 +39,6 @@ public final class TreasuryLedger {
         return true;
     }
 
-    /** Charge a cost (upkeep, government change): succeeds only if fully covered. */
-    public boolean charge(double amount) {
-        return withdraw(amount);
-    }
-
     public boolean canAfford(double amount) {
         return amount >= 0 && balance >= amount;
     }

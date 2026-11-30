@@ -2,7 +2,8 @@ package com.argutus.factions.logic;
 
 /**
  * Pure math for settlement-term extras (Phase 10, Job 4 - Blockades
- * section B8.4 first door). No Bukkit types.
+ * section B8.4 first door). SPEC: Diplomacy & war (settlement terms).
+ * No Bukkit types.
  */
 public final class SettlementMath {
 

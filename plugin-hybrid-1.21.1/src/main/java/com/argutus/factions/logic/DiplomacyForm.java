@@ -1,5 +1,7 @@
 package com.argutus.factions.logic;
 
+import java.util.List;
+
 /**
  * Pure logic for the diplomacy FORM choice (Letters SPEC section L14,
  * second bullet; Phase 10 Job 5). No Bukkit types.
@@ -48,5 +50,55 @@ public final class DiplomacyForm {
         return guaranteedChannel(channelName)
                 ? "Guaranteed delivery earns ZERO section L7 bonuses (R61) - the package is paid for risk."
                 : "";
+    }
+
+    // ---------------------------------------------------------------
+    // Letter declarations (GUI-flow fix 1.6.8): the channel pick used
+    // to dispatch the declaration on the click, with the war KIND
+    // riding invisibly in the menu holder. The kind now has a label,
+    // the confirm screen restates kind + channel before anything is
+    // declared, and the dispatched argument list is built here - one
+    // pure source the confirm and the tests both read.
+    // ---------------------------------------------------------------
+
+    /** Display label for a declaration kind token (plain/religious/territorial/dual). */
+    public static String warKindLabel(String kind) {
+        return switch (kind == null ? "plain" : kind) {
+            case "religious" -> "RELIGIOUS";
+            case "territorial" -> "TERRITORIAL";
+            case "dual" -> "RELIGIOUS + TERRITORIAL";
+            default -> "PLAIN";
+        };
+    }
+
+    /**
+     * The /f war argument list a CONFIRMED letter declaration dispatches,
+     * per kind - byte-identical to the lists the pre-1.6.8 channel click
+     * dispatched directly.
+     */
+    public static String[] letterDeclarationArgs(String targetName, String kind, String channel) {
+        return switch (kind == null ? "plain" : kind) {
+            case "religious" -> new String[]{"war", targetName, "religious", "letter", channel};
+            case "territorial" -> new String[]{"war", targetName, "territorial", "letter", channel};
+            case "dual" -> new String[]{"war", targetName, "religious", "territorial", "letter", channel};
+            default -> new String[]{"war", targetName, "letter", channel};
+        };
+    }
+
+    /** Confirm-screen title for a letter declaration - restates the kind and the target. */
+    public static String letterConfirmTitle(String targetName, String kind) {
+        return "Declare " + warKindLabel(kind) + " war on " + targetName + " BY LETTER";
+    }
+
+    /** Confirm-screen lines for a letter declaration: kind, channel, and what confirming does. */
+    public static List<String> letterConfirmLines(String kind, String channel) {
+        String risk = guaranteedChannel(channel)
+                ? "&cR61: the DIPLOMATIC_POUCH is guaranteed delivery - it earns ZERO section L7 bonuses."
+                : "The section L7 package is paid only if it arrives intact and honor is kept.";
+        return List.of(
+                "War kind: &f" + warKindLabel(kind) + " &7- the letter carries this declaration.",
+                "Channel: &f" + channel + " &7(ArgutusLetters Tier 2 DECLARATION).",
+                risk,
+                "Confirming declares the war - your government may turn it into a vote instead.");
     }
 }

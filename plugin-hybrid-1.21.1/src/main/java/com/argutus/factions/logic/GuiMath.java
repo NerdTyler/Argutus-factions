@@ -4,8 +4,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Pure layout math for the faction management GUI: pagination, treasury
- * amount presets and tax-rate steps. No Bukkit types - unit-testable.
+ * Pure layout math for the faction management GUI (SPEC: ADDENDUM
+ * 2026-11-27 — GUI mandate): pagination, treasury amount presets and
+ * tax-rate steps. No Bukkit types - unit-testable.
  */
 public final class GuiMath {
 

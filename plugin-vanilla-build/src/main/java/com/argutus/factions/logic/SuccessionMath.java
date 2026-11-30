@@ -1,7 +1,8 @@
 package com.argutus.factions.logic;
 
 /**
- * Player-faction succession (v1.4.0). Pure logic: the stage ladder for an
+ * Player-faction succession (v1.4.0). SPEC: CONSTITUTIONS addendum,
+ * "Succession (player factions)". Pure logic: the stage ladder for an
  * absent leader, the per-government fallback rule when no heir is named,
  * and the interim officer-council caps. Field names are general on
  * purpose - the Phase 9 regency for NPC factions reuses this shape.

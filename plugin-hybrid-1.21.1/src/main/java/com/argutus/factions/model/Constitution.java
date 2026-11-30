@@ -33,14 +33,14 @@ public final class Constitution {
         this.adoptedAt = adoptedAt;
     }
 
+    // Identity (government, doc kind, provenance, adoption time) is set once
+    // by the constructor — at adoption, at store load, and in snapshot() —
+    // and never mutated afterwards (the 1.6.11 pass removed the four
+    // never-called setters that suggested otherwise).
     public String government() { return government; }
-    public void setGovernment(String v) { this.government = v; }
     public String docKind() { return docKind; }
-    public void setDocKind(String v) { this.docKind = v; }
     public AdoptedVia adoptedVia() { return adoptedVia; }
-    public void setAdoptedVia(AdoptedVia v) { this.adoptedVia = v; }
     public long adoptedAt() { return adoptedAt; }
-    public void setAdoptedAt(long v) { this.adoptedAt = v; }
     public List<Amendment> amendments() { return amendments; }
     public List<Constitution> archived() { return archived; }
     public boolean reviewPending() { return reviewPending; }

@@ -57,6 +57,4 @@ public final class JuntaModule implements GovernmentModule {
     public double warUpkeepMultiplier() { return config.getDouble("governments.junta.war-upkeep-multiplier", 0.80); }
     public double garrisonReduction() { return config.getDouble("governments.junta.garrison-reduction", 0.10); }
     public int decayDays() { return config.getInt("governments.junta.decay-days", 14); }
-    public double economyPenalty() { return config.getDouble("governments.junta.economy-penalty", 0.05); }
-    public int noConfidencePercent() { return config.getInt("governments.junta.no-confidence-percent", 30); }
 }

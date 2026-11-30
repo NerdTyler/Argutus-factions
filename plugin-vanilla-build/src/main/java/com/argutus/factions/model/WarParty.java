@@ -32,6 +32,6 @@ public final class WarParty {
     public List<String> members() { return members; }
     public boolean leaderPresent() { return leaderPresent; } public void setLeaderPresent(boolean v) { leaderPresent = v; }
     public boolean officerPresent() { return officerPresent; } public void setOfficerPresent(boolean v) { officerPresent = v; }
-    public long dispatchedAt() { return dispatchedAt; } public void setDispatchedAt(long v) { dispatchedAt = v; }
+    public long dispatchedAt() { return dispatchedAt; }
     public String status() { return status; } public void setStatus(String v) { status = v; }
 }

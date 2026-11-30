@@ -2,6 +2,7 @@ package com.argutus.factions.logic;
 
 /**
  * Pure constitutional-crisis classification (Phase 9 runtime inputs).
+ * SPEC: the Military System addendum (Phase 9) + CONSTITUTIONS addendum.
  * Uses ConstitutionMath coup classification; inputs are whatever the
  * Faction record honestly holds. No Bukkit types.
  */

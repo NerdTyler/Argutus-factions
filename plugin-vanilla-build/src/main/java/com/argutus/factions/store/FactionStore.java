@@ -309,11 +309,6 @@ public final class FactionStore {
         }
     }
 
-    /** The live store file (exposed for the atomic-save unit test). */
-    public File file() {
-        return file;
-    }
-
     private void saveConstitution(YamlConfiguration yaml, String base,
                                     com.argutus.factions.model.Constitution c, boolean withArchived) {
         yaml.set(base + "government", c.government());

@@ -62,8 +62,6 @@ public final class FascistModule implements GovernmentModule {
         return config.getStringList("governments.fascist.titles");
     }
 
-    public double mobilisationBonus() { return config.getDouble("governments.fascist.mobilisation-bonus", 0.05); }
-    public int ahSanctionPoints() { return config.getInt("governments.fascist.ah-sanction-points", 5); }
     public double highTaxThreshold() { return config.getDouble("governments.fascist.high-tax-threshold", 0.20); }
     public int deputySuccessionDays() { return config.getInt("governments.fascist.deputy-succession-days", 7); }
 }
