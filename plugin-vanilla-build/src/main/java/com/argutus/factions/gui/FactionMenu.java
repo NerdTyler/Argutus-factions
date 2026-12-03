@@ -65,7 +65,7 @@ public final class FactionMenu implements Listener {
         SPY_ACTIONS, SPY_TARGETS, VOTE, INFO, CONFIRM, MILITARY, WAR_ORDERS, COUP_APPROACH, TRADITIONS, DIPLOMACY_FORM, LETTER_CHANNEL,
         // v1.6.4 parity panels: war goals, settlement terms, tradition slot
         // replacement picker, and the three-step dispatch wizard (V3/V4/V7/V8).
-        WAR_GOALS, SETTLEMENT, TRADITION_REPLACE, DISPATCH_ROE, DISPATCH_TARGET, DISPATCH_COMMAND
+        WAR_GOALS, SETTLEMENT, TRADITION_REPLACE, DISPATCH_ROE, DISPATCH_TARGET, DISPATCH_COMMAND, QUESTS
     }
 
     public enum AnvilMode {
@@ -297,6 +297,7 @@ public final class FactionMenu implements Listener {
             case SPY_TARGETS -> openSpyTargets(player, holder);
             case VOTE -> openVote(player);
             case INFO -> openInfoPanel(player);
+            case QUESTS -> openQuestsPanel(player);
             case CONFIRM -> openConfirmPanel(player);
         }
     }
@@ -317,7 +318,7 @@ public final class FactionMenu implements Listener {
             case SPY_TARGETS -> Panel.SPY_ACTIONS;
             case MILITARY -> Panel.HUB;
             case WAR_ORDERS, COUP_APPROACH -> Panel.MILITARY;
-            case TRADITIONS -> Panel.HUB;
+            case TRADITIONS, QUESTS -> Panel.HUB;
             case DIPLOMACY_FORM, LETTER_CHANNEL -> Panel.RELATION;
             case RELATION -> Panel.DIPLOMACY;
             case WAR_GOALS, SETTLEMENT -> Panel.RELATION;
@@ -371,6 +372,8 @@ public final class FactionMenu implements Listener {
                         f.constitution() != null && f.constitution().reviewPending()
                                 ? "&6Drafted by migration - read it once to clear the highlight." : "Amendments: use the Amend button (or /f constitution amend)"),
                 "do:constitution"));
+        inv.setItem(35, item(Material.WRITTEN_BOOK, "&eQuests &7(Decrees)",
+                List.of("Issue commissions in the faction's name:", "war service, scouting, muster, holding, the patron's road.", "Same rules as /f quest."), "panel:QUESTS"));
         inv.setItem(36, item(Material.BOOK, "&eTraditions &7(" + f.traditions().size() + "/" + m().traditionSlots(f) + ")",
                 List.of("Who your faction IS: held traditions, deed progress,",
                         "available traditions, replacement, visibility (R39)."), "panel:TRADITIONS"));
@@ -392,6 +395,12 @@ public final class FactionMenu implements Listener {
                 List.of("Browse every faction on the server."), "panel:FACTION_LIST"));
         inv.setItem(45, item(Material.IRON_DOOR, "&cLeave Faction",
                 List.of("Walk away from " + f.name() + "."), "do:leave"));
+        // §U1 §8.4 (1.6.12): the link surface's GUI leg — same manager path as /f link.
+        inv.setItem(46, item(Material.COMPASS, "&eLink across servers",
+                List.of("One faction on both servers: prove sameness with a",
+                        "one-time 8-char code (leader only, 24h, hash-stored).",
+                        "Enter a code / decline / status: /f link enter|decline|status.",
+                        "Click to initiate (shows the code once, to you only)."), "do:link"));
         if (GuiAccess.isLeader(rank)) {
             inv.setItem(53, item(Material.TNT, "&cDisband Faction",
                     List.of("Destroy " + f.name() + " forever. No undo."), "do:disband"));
@@ -2152,6 +2161,35 @@ public final class FactionMenu implements Listener {
         openPanel(player, Panel.CONFIRM, new Holder(Panel.CONFIRM));
     }
 
+
+    /** F-1 (1.6.12): the Quest page - this faction's live decrees + the five families. */
+    private void openQuestsPanel(Player player) {
+        Faction f = m().factionOf(player.getUniqueId());
+        if (f == null) { openHub(player); return; }
+        Holder holder = new Holder(Panel.QUESTS);
+        Inventory inv = open(player, holder, 54, "&6Decrees of " + f.name());
+        var board = m().companiesHook();
+        List<ItemStack> items = new ArrayList<>();
+        if (board.available()) {
+            for (var ct : board.contractsOf(f.id())) {
+                if (!com.argutus.factions.logic.QuestLogic.isQuestDescription(ct.description())) continue;
+                items.add(item(Material.PAPER, "&e" + ct.description(),
+                        List.of("Reward: " + FactionManager.money(ct.reward()) + " - " + ct.state(),
+                                "Id: " + ct.id().toString().substring(0, 8) + " (withdraw: /f quest cancel <id>)"), null));
+            }
+        }
+        if (items.isEmpty()) items.add(item(Material.PAPER, "&7No live decrees",
+                List.of("Post one below, or with /f quest post <family> <reward>."), null));
+        String[] fams = {"F1", "F2", "F3", "F4", "F5"};
+        String[] names = {"War service (declared war only)", "Scout the marches", "Muster duty", "Hold the site", "The patron's road"};
+        for (int i = 0; i < fams.length; i++) {
+            items.add(item(Material.WRITABLE_BOOK, "&6Decree: " + fams[i] + " - " + names[i],
+                    List.of("Post for " + FactionManager.money(250) + " from the treasury (confirm follows).",
+                            "Your rank and your government's spend law decide, exactly as /f quest."), "questpost:" + fams[i]));
+        }
+        fillList(inv, items, holder.page);
+    }
+
     private void openConfirmPanel(Player player) {
         ConfirmState state = confirms.get(player.getUniqueId());
         if (state == null) {
@@ -2662,6 +2700,17 @@ public final class FactionMenu implements Listener {
             handleAmount(player, holder, action.substring("amount:".length()));
             return;
         }
+        if (action.startsWith("questpost:")) {
+            String fam = action.substring("questpost:".length());
+            if (f != null) {
+                askConfirm(player, "Decree of " + f.name() + " - " + fam,
+                        List.of("Post this commission on the Companies board for "
+                                + FactionManager.money(250) + " from the faction treasury.",
+                                "Use /f quest post " + fam + " <reward> for another amount."),
+                        () -> { act(player, "quest", "post", fam, "250"); reopen(player, Panel.QUESTS); }, Panel.QUESTS);
+            }
+            return;
+        }
         if (action.startsWith("tax:")) {
             act(player, "settax", action.substring("tax:".length()));
             reopen(player, Panel.TREASURY);
@@ -3147,6 +3196,11 @@ public final class FactionMenu implements Listener {
             case "home" -> {
                 player.closeInventory();
                 act(player, "home");
+            }
+            case "link" -> {
+                // §U1 §8.4: GUI leg of the link surface — identical path and sentences as /f link.
+                player.closeInventory();
+                act(player, "link");
             }
             case "chatcycle" -> {
                 FactionManager.ChatMode mode = m().chatModes()

@@ -247,6 +247,9 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             case "constitution" -> constitution(player, args);
             case "tradition", "traditions" -> tradition(player, args);
             case "veto" -> veto(player, args);
+            case "quest" -> quest(player, args);
+            case "link" -> link(player, args);
+            case "invasion" -> invasion(player, args);
             default -> {
                 m().msg(player, "&cUnknown command. /f help");
             }
@@ -291,7 +294,10 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 "&e/f tradition visibility public|hidden &7- R39: who may read your held traditions (leader)",
                 "&e/f tradition propose <id> &7- Anarchist general assembly: propose a take/replacement by consensus (R40)",
                 "&e/f veto &7- first-refusal vetoes over your discoveries   &e/f veto release &7- release the veto on the chunk you stand in (holder)",
-                "&eConfirmations: &7destructive text commands (disband, leave, kick, unclaim, overclaim, doctrine, war, joinwar, spy missions, exile, coups, rite, civilwar, tradition replace, settlement terms, military dispatch, emptying the treasury) ask you to repeat the command within 30s - the GUI confirms the same actions in-panel (v1.6.4 parity)",
+                "&e/f quest &7- your faction's quest postings (decrees)   &e/f quest post <F1|F2|F3|F4|F5> <reward> &7(leader; officers only where their government grants treasury spend)   &e/f quest cancel <id>",
+                "&e/f link &7- link your faction across servers (leader; 8-char code, 24h)   &e/f link enter <code> &7/ &edecline &7/ &estatus &7/ &ereconsider",
+                "&e/f invasion &7- invasion operations in your wars   &e/f invasion declare <faction> <town|cluster> <target> <hours> &7(500 bond, 24h public notice, 4h window)",
+                "&eConfirmations: &7destructive text commands (disband, leave, kick, unclaim, overclaim, doctrine, war, joinwar, spy missions, exile, coups, rite, civilwar, tradition replace, settlement terms, military dispatch, quest post/cancel, emptying the treasury) ask you to repeat the command within 30s - the GUI confirms the same actions in-panel (v1.6.4 parity)",
         };
         for (String line : lines) {
             player.sendMessage(FactionManager.color(line));
@@ -329,6 +335,11 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             return;
         }
         if (!confirmText(player, "disband", "Disband " + f.name() + " forever")) {
+            return;
+        }
+        String gate = m().structuralGate(f, "disband");
+        if (gate != null) {
+            m().msg(player, "&c" + gate);
             return;
         }
         m().announce(f, "&cThe faction has been disbanded by its leader.");
@@ -1395,6 +1406,452 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
         } catch (NumberFormatException e) {
             m().msg(player, "&cBad amount: " + args[1]);
             return -1;
+        }
+    }
+
+
+    // ---------- F-1 (1.6.12): faction quests (§10 IA-3) ----------
+
+    private void quest(Player player, String[] args) {
+        if (needFaction(player)) return;
+        Faction f = own(player);
+        if (args.length < 2 || args[1].equalsIgnoreCase("list")) { questList(player, f); return; }
+        switch (args[1].toLowerCase()) {
+            case "post" -> questPost(player, f, args);
+            case "cancel" -> questCancel(player, f, args);
+            default -> {
+                m().msg(player, "&eDecrees of " + f.name() + " &7- /f quest list | /f quest post <F1|F2|F3|F4|F5> <reward> | /f quest cancel <id>");
+                m().msg(player, "&7Families: &fF1 war service (declared war only) · F2 scout the marches · F3 muster duty · F4 hold the site · F5 the patron's road");
+            }
+        }
+    }
+
+    private void questList(Player player, Faction f) {
+        var hook = m().companiesHook();
+        if (!hook.available()) { m().msg(player, "&cThe Companies board is not available - quest postings cannot be listed."); return; }
+        var mine = hook.contractsOf(f.id());
+        m().msg(player, "&6Decrees of " + f.name() + " &7- live quest postings:");
+        int shown = 0;
+        for (var ct : mine) {
+            if (!com.argutus.factions.logic.QuestLogic.isQuestDescription(ct.description())) continue;
+            shown++;
+            m().msg(player, "&e" + ct.id().toString().substring(0, 8) + " &f" + ct.description()
+                    + " &7- " + FactionManager.money(ct.reward()) + ", " + ct.state()
+                    + ", expires " + new java.text.SimpleDateFormat("MMM d HH:mm").format(new java.util.Date(ct.expiresAt())));
+        }
+        if (shown == 0) m().msg(player, "&7None. Post one: /f quest post <family> <reward>");
+    }
+
+    private void questPost(Player player, Faction f, String[] args) {
+        var cfg = plugin.getConfig();
+        if (args.length < 4) { m().msg(player, "&cUsage: /f quest post <F1|F2|F3|F4|F5> <reward>"); return; }
+        var family = com.argutus.factions.logic.QuestLogic.Family.fromToken(args[2]);
+        double reward;
+        try { reward = Double.parseDouble(args[3]); } catch (NumberFormatException e) {
+            m().msg(player, "&cBad reward: " + args[3]); return; }
+        Rank myRank = rank(player, f);
+        boolean onCouncil = f.council().contains(player.getUniqueId());
+        double cap = cfg.getDouble("quests.per-quest-cap", 1000);
+        int divisor = cfg.getInt("quests.officer-cap-divisor", 2);
+        var verdict = com.argutus.factions.logic.QuestLogic.checkPost(myRank, f.governmentId(), onCouncil,
+                family, reward, m().atWar(f), cap, divisor);
+        switch (verdict) {
+            case FAMILY_UNKNOWN -> { m().msg(player, "&cUnknown quest family '" + args[2] + "'. Families: F1 F2 F3 F4 F5."); return; }
+            case RANK_TOO_LOW -> { m().msg(player, "&cOnly the leader (and officers whose government grants treasury spend) may issue decrees."); return; }
+            case OFFICER_NO_SPEND_RIGHT -> { m().msg(player, "&cYour government's rules do not grant officers treasury spend - only the leader issues decrees here."); return; }
+            case REWARD_INVALID -> { m().msg(player, "&cThe reward must be a positive amount."); return; }
+            case OVER_CAP -> { m().msg(player, "&cThat exceeds your per-quest cap of " + FactionManager.money(
+                    com.argutus.factions.logic.QuestLogic.capFor(myRank, f.governmentId(), onCouncil, cap, divisor)) + "."); return; }
+            case WAR_GATE -> { m().msg(player, "&cWar service (F1) can only be decreed while " + f.name() + " has a declared war."); return; }
+            case NOT_IN_FACTION -> { return; }
+            case OK -> { }
+        }
+        // Build the objective spec BEFORE the confirm arm, so a spec refusal never arms.
+        java.util.Map<String, Object> spec = questSpec(player, f, family);
+        if (spec == null) return; // questSpec already messaged the refusal
+        if (!confirmText(player, "quest:post:" + family.name() + ":" + reward,
+                "Decree of " + f.name() + " - issue '" + family.display() + "' for " + FactionManager.money(reward) + " from the faction treasury")) return;
+        var mmo = m().mmoHook();
+        var board = m().companiesHook();
+        var flow = com.argutus.factions.logic.QuestLogic.decideFlow(
+                cfg.getBoolean("quests.enabled", true), mmo.available(), board.available(),
+                family != null && mmo.questFamilyKnown(family.name()),
+                mmo.questPostingAllowed(f.id(), "FACTION", reward),
+                f.treasury().canAfford(reward));
+        switch (flow) {
+            case REFUSE_DISABLED -> { m().msg(player, "&cQuest decrees are disabled in config."); return; }
+            case REFUSE_MMO_ABSENT -> { m().msg(player, "&cNo decree can be issued: ArgutusMmo (the quest judge) is not present. A quest without its judge must not post."); return; }
+            case REFUSE_COMPANIES_ABSENT -> { m().msg(player, "&cThe Companies board is not available - the decree cannot be posted."); return; }
+            case REFUSE_FAMILY_UNKNOWN -> { m().msg(player, "&cThe quest judge does not know family " + family.name() + " - the decree cannot be posted."); return; }
+            case REFUSE_BUDGET -> { m().msg(player, "&cThe quest judge refuses this posting (daily quest budget reached for " + f.name() + "). No treasury money moved."); return; }
+            case REFUSE_TREASURY -> { m().msg(player, "&cThe faction treasury cannot afford " + FactionManager.money(reward) + "."); return; }
+            case PROCEED -> { }
+        }
+        // Escrow: treasury -> board, then register the objective with the judge.
+        if (!f.treasury().withdraw(reward)) { m().msg(player, "&cThe faction treasury cannot afford " + FactionManager.money(reward) + "."); return; }
+        String description = com.argutus.factions.logic.QuestLogic.description(family, f.name());
+        UUID contractId = board.postContract("FACTION", f.id(), f.name(), f.governmentId(),
+                "SERVICE", null, 0, description, reward, true, 72);
+        boolean registered = contractId != null && mmo.registerQuest(family.name(), contractId, f.id(),
+                "FACTION", player.getUniqueId(), spec);
+        if (com.argutus.factions.logic.QuestLogic.afterPost(contractId != null, registered)
+                == com.argutus.factions.logic.QuestLogic.AfterPost.CANCEL_AND_REFUND) {
+            if (contractId != null) board.cancelOpenContract(contractId);
+            f.treasury().deposit(reward);
+            m().save();
+            m().msg(player, "&cThe decree could not be registered with the quest judge - posting cancelled and " + FactionManager.money(reward) + " refunded to the treasury in full.");
+            return;
+        }
+        m().save();
+        m().announce(f, "&6Decree of " + f.name() + " &e- a commission is posted on the Companies board: &f"
+                + family.display() + " &efor " + FactionManager.money(reward) + " (id " + contractId.toString().substring(0, 8) + ").");
+    }
+
+    /** Family objective specs (§10.3). Returns null (after messaging) when the family cannot be specified here/now. */
+    private java.util.Map<String, Object> questSpec(Player player, Faction f,
+                                                    com.argutus.factions.logic.QuestLogic.Family family) {
+        var cfg = plugin.getConfig();
+        java.util.Map<String, Object> spec = new java.util.LinkedHashMap<>();
+        spec.put("family", family.name());
+        spec.put("posterFactionId", f.id().toString());
+        var loc = player.getLocation();
+        switch (family) {
+            case F1 -> spec.put("count", cfg.getInt("quests.f1-count", 3));
+            case F2 -> {
+                int r = cfg.getInt("quests.f2-radius", 1);
+                int cx = loc.getBlockX() >> 4, cz = loc.getBlockZ() >> 4;
+                var chunks = com.argutus.factions.logic.QuestLogic.chunkSet(cx, cz, r);
+                spec.put("world", loc.getWorld().getName());
+                spec.put("chunks", String.join(";", chunks));
+                spec.put("count", chunks.size());
+            }
+            case F3 -> {
+                // Muster point: the military rally point when it names a claim;
+                // otherwise the faction home claim centre (named choice, SPEC F-1).
+                String rally = f.military().rallyPoint();
+                int[] centre = com.argutus.factions.logic.QuestLogic.claimKeyCentre(rally);
+                if (centre != null) {
+                    spec.put("world", com.argutus.factions.logic.QuestLogic.claimKeyWorld(rally));
+                    spec.put("x", centre[0]); spec.put("z", centre[1]);
+                    spec.put("y", 64); spec.put("source", "RALLY");
+                } else if (f.hasHome()) {
+                    spec.put("world", f.homeWorld());
+                    spec.put("x", (int) Math.floor(f.homeX())); spec.put("y", (int) Math.floor(f.homeY())); spec.put("z", (int) Math.floor(f.homeZ()));
+                    spec.put("source", "HOME");
+                } else {
+                    m().msg(player, "&cNo muster point and no faction home - set a home (/f sethome) before decreeing muster duty.");
+                    return null;
+                }
+                spec.put("minutes", cfg.getInt("quests.f3-minutes", 10));
+            }
+            case F4 -> {
+                spec.put("world", loc.getWorld().getName());
+                spec.put("x", loc.getBlockX()); spec.put("y", loc.getBlockY()); spec.put("z", loc.getBlockZ());
+                spec.put("radius", cfg.getInt("quests.f4-radius", 16));
+                spec.put("minutes", cfg.getInt("quests.f4-minutes", 10));
+            }
+            case F5 -> {
+                String temple = m().faithHook().templeLocationOf(f.id());
+                if (temple != null) {
+                    String[] p = temple.split(";");
+                    if (p.length == 4) {
+                        spec.put("world", p[0]);
+                        try {
+                            spec.put("x", Integer.parseInt(p[1].trim())); spec.put("y", Integer.parseInt(p[2].trim())); spec.put("z", Integer.parseInt(p[3].trim()));
+                        } catch (NumberFormatException ignored) { }
+                        spec.put("source", "TEMPLE");
+                        spec.put("faithId", m().faithHook().stateFaithOf(f.id()));
+                    }
+                }
+                if (!spec.containsKey("world")) {
+                    // No resolvable state-faith temple: the poster stands at the destination.
+                    spec.put("world", loc.getWorld().getName());
+                    spec.put("x", loc.getBlockX()); spec.put("y", loc.getBlockY()); spec.put("z", loc.getBlockZ());
+                    spec.put("source", "LEADER_LOCATION");
+                    m().msg(player, "&7No temple of your state faith could be resolved - this decree's destination is where you stand.");
+                }
+            }
+        }
+        return spec;
+    }
+
+    private void questCancel(Player player, Faction f, String[] args) {
+        if (args.length < 3) { m().msg(player, "&cUsage: /f quest cancel <id> (ids are shown by /f quest list)"); return; }
+        Rank myRank = rank(player, f);
+        boolean onCouncil = f.council().contains(player.getUniqueId());
+        if (myRank != Rank.LEADER && !(myRank == Rank.OFFICER
+                && com.argutus.factions.logic.QuestLogic.officerSpendGranted(f.governmentId(), onCouncil))) {
+            m().msg(player, "&cOnly the leader (or an officer with treasury spend) may withdraw a decree."); return; }
+        var board = m().companiesHook();
+        if (!board.available()) { m().msg(player, "&cThe Companies board is not available."); return; }
+        String wanted = args[2].toLowerCase();
+        com.argutus.factions.hook.CompaniesHook.ContractInfo target = null;
+        for (var ct : board.contractsOf(f.id())) {
+            if (!com.argutus.factions.logic.QuestLogic.isQuestDescription(ct.description())) continue;
+            if (ct.id().toString().startsWith(wanted)) { target = ct; break; }
+        }
+        if (target == null) { m().msg(player, "&cNo live quest posting of " + f.name() + " matches '" + args[2] + "'."); return; }
+        if (!"OPEN".equals(target.state())) { m().msg(player, "&cThat decree is " + target.state() + " - only OPEN postings can be withdrawn."); return; }
+        if (!confirmText(player, "quest:cancel:" + target.id(),
+                "Withdraw the decree '" + target.description() + "' and refund " + FactionManager.money(target.reward()) + " to the treasury")) return;
+        if (!board.cancelOpenContract(target.id())) { m().msg(player, "&cThe board refused the withdrawal (already taken or settled)."); return; }
+        f.treasury().deposit(target.reward());
+        m().save();
+        m().announce(f, "&eDecree withdrawn: &f" + target.description() + " &e- " + FactionManager.money(target.reward()) + " refunded to the treasury.");
+    }
+
+    // ------------------------------------------------- §U1: cross-server link (§8)
+
+    private void link(Player player, String[] args) {
+        var unitary = plugin.unitary();
+        if (unitary == null || !unitary.enabled() || unitary.store() == null) {
+            m().msg(player, "&cCross-server linking is not enabled on this server.");
+            return;
+        }
+        if (needFaction(player)) return;
+        Faction ownFaction = own(player);
+        var store = unitary.store();
+        String sub = args.length > 1 ? args[1].toLowerCase() : "";
+        long now = System.currentTimeMillis();
+        try {
+            if (sub.equals("enter") && args.length > 2) {
+                // Confirm on Server B: find the record whose pending link names MY faction.
+                for (java.util.UUID id : store.listIds()) {
+                    var rec = store.loadFresh(id).orElse(null);
+                    if (rec != null && "LINK-PENDING".equals(rec.linkState)
+                            && ownFaction.id().toString().equals(rec.linkPeerId)) {
+                        m().msg(player, "&e" + com.argutus.factions.unitary.LinkProof.DISCLOSURE);
+                        var result = com.argutus.factions.unitary.LinkProof.ConfirmResult.VOIDED_AFTER_ATTEMPTS;
+                        final String code = args[2];
+                        final java.util.UUID pid = player.getUniqueId();
+                        // Fix wave (audit S-A3): the proof binds leaders on BOTH
+                        // records — the entering player must lead the Server-B
+                        // (candidate) record too, judged on ITS fresh record.
+                        final var candidateRec = store.loadFresh(ownFaction.id()).orElse(null);
+                        store.mutate(id, r -> {
+                            var res = com.argutus.factions.unitary.LinkProof.confirm(r, candidateRec, pid, code, now,
+                                    unitary.config().linkCodeMaxAttempts);
+                            // stash result via a one-off field on the record's writer line is wrong; use thread-local below
+                            LINK_CONFIRM_RESULT.set(res);
+                            return r;
+                        });
+                        result = LINK_CONFIRM_RESULT.get();
+                        if (result == com.argutus.factions.unitary.LinkProof.ConfirmResult.PROVEN) {
+                            store.mutate(ownFaction.id(), r -> { r.linkState = "PROVEN"; r.linkPeerId = id.toString(); return r; });
+                            com.argutus.factions.hook.FactionEvents.linkProven(plugin, ownFaction, player.getName(), id.toString());
+                            m().msg(player, "&aLink PROVEN. These two factions are one — the merge itself runs offline with backups; nothing changes until then.");
+                        } else if (result == com.argutus.factions.unitary.LinkProof.ConfirmResult.EXPIRED) {
+                            m().msg(player, "&cThat link code has expired (24 hours). The leader may re-initiate it on the other server.");
+                        } else if (result == com.argutus.factions.unitary.LinkProof.ConfirmResult.VOIDED_AFTER_ATTEMPTS) {
+                            m().msg(player, "&cWrong code — three failed entries void the pending link. It may be re-initiated on the other server.");
+                        } else if (result == com.argutus.factions.unitary.LinkProof.ConfirmResult.NOT_THE_LEADER) {
+                            m().msg(player, "&cOnly the leader both factions name can confirm a link.");
+                        } else {
+                            m().msg(player, "&cWrong code.");
+                        }
+                        return;
+                    }
+                }
+                m().msg(player, "&cNo pending link is waiting for your faction.");
+                return;
+            }
+            if (sub.equals("decline")) {
+                for (java.util.UUID id : store.listIds()) {
+                    var rec = store.loadFresh(id).orElse(null);
+                    if (rec != null && "LINK-PENDING".equals(rec.linkState)
+                            && ownFaction.id().toString().equals(rec.linkPeerId)) {
+                        var mine = store.loadFresh(ownFaction.id()).orElse(null);
+                        if (mine != null && !com.argutus.factions.unitary.LinkProof.mayDecline(mine, player.getUniqueId())) {
+                            // Fix wave (audit S-A3): decline is the B-side leader's act — a member cannot veto a link.
+                            m().msg(player, "&cOnly the leader of this server's faction can decline a cross-server link.");
+                            return;
+                        }
+                        if (mine != null) {
+                            store.mutate(id, r -> { com.argutus.factions.unitary.LinkProof.decline(r, mine, now); return r; });
+                            store.mutate(ownFaction.id(), r -> { r.declinedPairId = id.toString(); r.declinedAt = now; return r; });
+                            m().msg(player, "&aLink declined. That pair stays separate — permanently, unless you clear the decline and re-initiate from zero (/f link reconsider). No prompt will ever be shown again unbidden.");
+                            return;
+                        }
+                    }
+                }
+                m().msg(player, "&cNo pending link is waiting for your faction.");
+                return;
+            }
+            if (sub.equals("reconsider")) {
+                var mine = store.loadFresh(ownFaction.id()).orElse(null);
+                if (mine == null || mine.declinedPairId == null) {
+                    m().msg(player, "&cYour faction has no declined link to reconsider.");
+                    return;
+                }
+                java.util.UUID peer = java.util.UUID.fromString(mine.declinedPairId);
+                store.mutate(ownFaction.id(), r -> { r.declinedPairId = null; r.declinedAt = 0; return r; });
+                store.loadFresh(peer).ifPresent(p -> store.mutate(peer, r -> {
+                    if (ownFaction.id().toString().equals(r.declinedPairId)) { r.declinedPairId = null; r.declinedAt = 0; }
+                    return r;
+                }));
+                m().msg(player, "&aDecline cleared. You may now initiate the link again from zero with /f link.");
+                return;
+            }
+            if (sub.equals("status")) {
+                var mine = store.loadFresh(ownFaction.id()).orElse(null);
+                if (mine == null) { m().msg(player, "&7Link status: no shared record yet."); return; }
+                String line = switch (mine.linkState) {
+                    case "LINK-PENDING" -> "pending — code expires " + new java.util.Date(mine.linkExpiresAt);
+                    case "PROVEN" -> "proven — awaiting the offline merge";
+                    case "MERGED-INTO" -> "merged into " + mine.linkPeerId;
+                    default -> "unlinked";
+                };
+                if (mine.declinedPairId != null) line += " | declined pair " + mine.declinedPairId + " on " + new java.util.Date(mine.declinedAt);
+                m().msg(player, "&7Link status: " + line);
+                return;
+            }
+            // Initiate (leader only — the player UUID both records must name).
+            if (!player.getUniqueId().equals(ownFaction.leader())) {
+                m().msg(player, "&cOnly the faction leader can initiate a cross-server link.");
+                return;
+            }
+            var mine = store.loadFresh(ownFaction.id()).orElse(null);
+            if (mine == null) {
+                m().msg(player, "&cYour faction has no shared record yet — try again after the next save.");
+                return;
+            }
+            com.argutus.factions.unitary.SharedRecord candidate = null;
+            for (java.util.UUID id : store.listIds()) {
+                if (id.equals(ownFaction.id())) continue;
+                var rec = store.loadFresh(id).orElse(null);
+                if (rec != null && com.argutus.factions.unitary.LinkProof.judgeCandidate(mine, rec)
+                        == com.argutus.factions.unitary.LinkProof.CandidateVerdict.OK) { candidate = rec; break; }
+            }
+            if (candidate == null) {
+                m().msg(player, "&cThere is nothing to link: no faction on the other server shares your faction's name AND its leader. Name equality alone is never evidence.");
+                return;
+            }
+            final com.argutus.factions.unitary.SharedRecord cand = candidate;
+            String[] codeOut = new String[1];
+            store.mutate(ownFaction.id(), r -> {
+                codeOut[0] = com.argutus.factions.unitary.LinkProof.initiate(r, cand, unitary.serverId(), now,
+                        unitary.config().linkExpiryMillis()).orElse(null);
+                return codeOut[0] == null ? null : r;
+            });
+            if (codeOut[0] == null) {
+                m().msg(player, "&cThe link could not be initiated (a declined pair stays declined until cleared with /f link reconsider).");
+                return;
+            }
+            m().msg(player, "&6&lLINK CODE: &e" + codeOut[0] + " &7— shown only to you, stored nowhere (hash only).");
+            m().msg(player, "&7Log into the other server and run &f/f link enter " + codeOut[0] + " &7within "
+                    + unitary.config().linkCodeExpiryHours + " hours. " + unitary.config().linkCodeMaxAttempts + " wrong entries void it.");
+            m().msg(player, "&7Candidate: " + cand.name + " (" + cand.governmentId + ", " + cand.members.size() + " members, treasury "
+                    + FactionManager.money(cand.treasury) + ") on " + com.argutus.factions.unitary.UnitaryLaw.ownerOf(cand) + ".");
+        } catch (RuntimeException ex) {
+            m().msg(player, "&c" + ex.getMessage());
+        }
+    }
+
+    private static final ThreadLocal<com.argutus.factions.unitary.LinkProof.ConfirmResult> LINK_CONFIRM_RESULT = new ThreadLocal<>();
+
+    // ------------------------------------------------- §U1: invasion (§12)
+
+    private void invasion(Player player, String[] args) {
+        var unitary = plugin.unitary();
+        if (unitary == null || !unitary.enabled() || unitary.store() == null) {
+            m().msg(player, "&cInvasions are not enabled on this server.");
+            return;
+        }
+        if (needFaction(player)) return;
+        Faction ownFaction = own(player);
+        var store = unitary.store();
+        String sub = args.length > 1 ? args[1].toLowerCase() : "list";
+        try {
+            if (sub.equals("declare")) {
+                // /f invasion declare <faction> <town|cluster> <targetRef> <hoursUntilWindow>
+                if (args.length < 6) {
+                    m().msg(player, "&cUsage: /f invasion declare <faction> <town|cluster> <targetRef> <hours until window opens>");
+                    return;
+                }
+                Faction target = m().byName(args[2]);
+                if (target == null) { m().msg(player, "&cNo faction named " + args[2] + "."); return; }
+                // §5 judging reads, load-fresh: war state and both records are
+                // judged on the shared records, never on stale local copies.
+                unitary.freshApply(ownFaction, m());
+                unitary.freshApply(target, m());
+                var war = m().warData(ownFaction, target);
+                boolean warLive = war != null && war.hasType("TERRITORIAL") && war.endedAt == 0;
+                var atk = store.loadFresh(ownFaction.id()).orElse(null);
+                var def = store.loadFresh(target.id()).orElse(null);
+                if (atk == null || def == null) { m().msg(player, "&cShared records are not available for both factions yet."); return; }
+                // §12.2 (fix wave A-3): declaration authorization — only a faction
+                // authority who could declare the underlying war (leader/officer
+                // under the shipped war rules), judged on the FRESH roster.
+                var atkRow = atk.members.get(player.getUniqueId());
+                if (!com.argutus.factions.unitary.InvasionOps.mayDeclareWar(atkRow == null ? null : atkRow.rank)) {
+                    m().msg(player, "&c" + com.argutus.factions.unitary.InvasionOps.WAR_AUTHORITY_REFUSAL + ".");
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                long opensAt = now + Long.parseLong(args[5]) * 3600_000L;
+                java.util.List<com.argutus.factions.unitary.InvasionOps.Op> history = new java.util.ArrayList<>();
+                history.addAll(com.argutus.factions.unitary.InvasionOps.decodeAll(atk));
+                history.addAll(com.argutus.factions.unitary.InvasionOps.decodeAll(def));
+                var invCfg = unitary.invasionConfig();
+                var check = com.argutus.factions.unitary.InvasionOps.checkDeclaration(
+                        warLive, atk, def, unitary.serverId().equals("vanilla") ? "hybrid" : "vanilla",
+                        args[3].toUpperCase(), args[4], opensAt, now, history, invCfg);
+                if (!check.ok()) { m().msg(player, "&c" + check.refusal()); return; }
+                String targetServer = unitary.serverId().equals("vanilla") ? "hybrid" : "vanilla";
+                com.argutus.factions.unitary.InvasionOps.Op[] opOut = new com.argutus.factions.unitary.InvasionOps.Op[1];
+                String[] revalRefusal = new String[1];
+                store.mutate(ownFaction.id(), r -> {
+                    // Re-validate INSIDE the revision-checked mutation (audit A-3):
+                    // the bond and the live-operation caps are judged on the record
+                    // as it stands at write time, not on the pre-mutate snapshot.
+                    var freshCheck = com.argutus.factions.unitary.InvasionOps.checkDeclaration(
+                            warLive, r, def, targetServer, args[3].toUpperCase(), args[4], opensAt, now,
+                            com.argutus.factions.unitary.InvasionOps.decodeAll(r), invCfg);
+                    if (!freshCheck.ok()) {
+                        revalRefusal[0] = freshCheck.refusal();
+                        return null;
+                    }
+                    opOut[0] = com.argutus.factions.unitary.InvasionOps.declare(r, def, targetServer,
+                            args[3].toUpperCase(), args[4], opensAt, now, invCfg);
+                    return r;
+                });
+                if (opOut[0] == null) { m().msg(player, "&c" + revalRefusal[0]); return; }
+                com.argutus.factions.hook.FactionEvents.invasionDeclared(plugin, ownFaction, target, player.getName(),
+                        targetServer, args[4], new java.util.Date(opensAt).toString());
+                m().msg(player, "&aInvasion declared. Bond of " + FactionManager.money(invCfg.bond) + " reserved from the faction treasury. "
+                        + "Public notice is out: target " + args[4] + " on " + targetServer + ", window opens "
+                        + new java.util.Date(opensAt) + " for " + unitary.config().invasionWindowHours + " hours. No secret invasions.");
+                return;
+            }
+            // list
+            var mine = store.loadFresh(ownFaction.id()).orElse(null);
+            boolean any = false;
+            if (mine != null) {
+                for (var op : com.argutus.factions.unitary.InvasionOps.decodeAll(mine)) {
+                    m().msg(player, "&7[attacker] vs " + op.defenderId + " target " + op.targetRef + " on " + op.targetServer
+                            + " window " + new java.util.Date(op.windowOpensAt) + " bond " + op.bondState
+                            + (op.settled ? " outcome " + op.outcome : ""));
+                    any = true;
+                }
+            }
+            for (java.util.UUID id : store.listIds()) {
+                if (id.equals(ownFaction.id())) continue;
+                var rec = store.loadFresh(id).orElse(null);
+                if (rec == null) continue;
+                for (var op : com.argutus.factions.unitary.InvasionOps.decodeAll(rec)) {
+                    if (op.defenderId.equals(ownFaction.id())) {
+                        m().msg(player, "&c[defender] " + rec.name + " invades target " + op.targetRef + " on " + op.targetServer
+                                + " — window opens " + new java.util.Date(op.windowOpensAt) + ". Muster on that server: "
+                                + unitary.config().invasionDefendersRequired + " members of rank "
+                                + unitary.config().invasionDefenderMinRank.display()
+                                + " or above must stand there or the rails stay closed.");
+                        any = true;
+                    }
+                }
+            }
+            if (!any) m().msg(player, "&7No invasion operations involve your faction.");
+        } catch (RuntimeException ex) {
+            m().msg(player, "&c" + ex.getMessage());
         }
     }
 
@@ -2769,6 +3226,14 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             return true;
         }
         switch (args[1].toLowerCase()) {
+            case "merge" -> {
+                // §U1 §7.2: the merge is an OFFLINE operator procedure (both servers
+                // stopped, backups first, merge report printed before anything
+                // installs). It is NEVER a live in-game act; the tooling lives in
+                // com.argutus.factions.unitary.FactionMerge + MergeTool.
+                sender.sendMessage("Merges run OFFLINE with both servers stopped and backups taken first (SPEC U1 section 7.2). "
+                        + "Use the merge tooling to print the merge report; nothing is merged from in-game.");
+            }
             case "reload" -> {
                 plugin.reloadConfig();
                 sender.sendMessage("ArgutusFactions config reloaded.");
@@ -2794,6 +3259,11 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 Faction f = m().byName(args[2]);
                 if (f == null) {
                     sender.sendMessage("Faction not found.");
+                    return true;
+                }
+                String gate = m().structuralGate(f, "disband");
+                if (gate != null) {
+                    sender.sendMessage(gate);
                     return true;
                 }
                 m().announce(f, "&cThe faction was disbanded by an admin.");
@@ -2931,6 +3401,32 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
         }
     }
 
+    /**
+     * §10 mop-up (questtrain SMALL-7): prefix-filtered ids of the sender's
+     * OWN faction's live quest postings, in the 8-char display form
+     * /f quest list prints and questCancel prefix-matches. Own faction
+     * only - another faction's postings are never offered to anyone.
+     */
+    private void completeQuestPostingIds(List<String> out, Player player, String prefix) {
+        Faction f = own(player);
+        if (f == null) {
+            return;
+        }
+        var hook = m().companiesHook();
+        if (!hook.available()) {
+            return;
+        }
+        for (var ct : hook.contractsOf(f.id())) {
+            if (!com.argutus.factions.logic.QuestLogic.isQuestDescription(ct.description())) {
+                continue;
+            }
+            String id = ct.id().toString().substring(0, 8);
+            if (id.startsWith(prefix.toLowerCase())) {
+                out.add(id);
+            }
+        }
+    }
+
     /** v1.6.4 (V15): prefix-filtered faction names for tab completion. */
     private void completeFactionNames(List<String> out, String prefix) {
         for (Faction f : m().factions().values()) {
@@ -2950,7 +3446,13 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                     "balance", "gov", "title", "chat", "ally", "truce", "neutral", "war", "peace", "vote",
                     "elect", "challenge", "crown", "doctrine", "coup", "revolt", "exile", "pardon", "spy",
                     "watch", "composition", "rite", "deputy", "board", "council", "secede", "civilwar",
-                    "overclaim", "joinwar", "settlement", "heir", "constitution", "policy", "military", "mercenary", "enemy", "army", "merc", "tradition", "traditions", "veto", "admin")) {
+                    "overclaim", "joinwar", "settlement", "heir", "constitution", "policy", "military", "mercenary", "enemy", "army", "merc", "tradition", "traditions", "veto", "quest", "link", "invasion", "admin")) {
+                // §10 mop-up: "admin" is offered only to senders the admin leg
+                // would actually serve - admin() refuses anyone without
+                // argutusfactions.admin, so completion no longer over-offers it.
+                if (s.equals("admin") && !sender.hasPermission("argutusfactions.admin")) {
+                    continue;
+                }
                 if (s.startsWith(args[0].toLowerCase())) {
                     out.add(s);
                 }
@@ -3135,6 +3637,33 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 if (s.startsWith(args[2].toLowerCase())) {
                     out.add(s);
                 }
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("quest")) {
+            // §10 mop-up (questtrain SMALL-7): the quest family shipped in
+            // 1.6.12 with no completion at all - offer its subcommands.
+            for (String s : List.of("list", "post", "cancel")) {
+                if (s.startsWith(args[1].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("quest") && args[1].equalsIgnoreCase("post")) {
+            for (var fam : com.argutus.factions.logic.QuestLogic.Family.values()) {
+                if (fam.name().startsWith(args[2].toUpperCase())) out.add(fam.name());
+            }
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("quest") && args[1].equalsIgnoreCase("cancel")
+                && sender instanceof Player questSender) {
+            // The reward at post position 4 is a free amount - no completion.
+            // Cancel completes the sender's OWN faction postings only.
+            completeQuestPostingIds(out, questSender, args[2]);
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("link")) {
+            for (String s : List.of("enter", "decline", "status", "reconsider")) {
+                if (s.startsWith(args[1].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("invasion")) {
+            if ("declare".startsWith(args[1].toLowerCase()) && !args[1].isEmpty()) out.add("declare");
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("invasion") && args[1].equalsIgnoreCase("declare")) {
+            completeFactionNames(out, args[2]);
+        } else if (args.length == 4 && args[0].equalsIgnoreCase("invasion") && args[1].equalsIgnoreCase("declare")) {
+            for (String s : List.of("town", "cluster")) {
+                if (s.startsWith(args[3].toLowerCase())) out.add(s);
             }
         }
         return out;

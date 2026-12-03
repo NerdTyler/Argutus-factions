@@ -39,22 +39,57 @@ public final class FactionStore {
         return out;
     }
 
+    /** §U1 §3.3 (pin T3): while unitary is enabled, the local file is PHYSICAL state only —
+     *  no treasury, roster, diplomacy or government field is persisted locally; those live
+     *  solely in the shared record. When unitary is disabled (pre-merge rollback), the
+     *  legacy full local save stands unchanged. */
+    static boolean isSharedFieldKey(String key) {
+        // Fix wave (audit S-A1): the set now covers EVERY §3.1 identity /
+        // government field — name, description, title, leader, deputy,
+        // tax-rate, doctrine (+ its cooldown), government state (gov
+        // cooldown, transition), constitution, traditions (+ visibility),
+        // composition, and military posture — not only the first build's five
+        // categories. Nothing in those categories persists locally while
+        // unitary is on; the shared record is their single home.
+        return key.equals("treasury") || key.equals("government")
+                || key.equals("name") || key.equals("description") || key.equals("title")
+                || key.equals("leader") || key.equals("deputy") || key.equals("tax-rate")
+                || key.equals("doctrine") || key.equals("doctrine-cooldown-until")
+                || key.equals("gov-cooldown-until") || key.equals("transition-until")
+                || key.equals("constitution") || key.startsWith("constitution.")
+                || key.equals("traditions") || key.startsWith("traditions")
+                || key.equals("composition-status") || key.equals("composition-race")
+                || key.equals("composition-share") || key.equals("composition-distinct")
+                || key.equals("military-posture") || key.startsWith("military-posture")
+                || key.startsWith("members") || key.startsWith("relations") || key.startsWith("wars");
+    }
+
+    /** Local-save guard: true when this key must be suppressed from the local file. */
+    private static boolean suppressed(boolean unitary, String key) {
+        return unitary && isSharedFieldKey(key);
+    }
+
+    private static boolean unitaryOn(FactionManager manager) {
+        return manager.plugin() != null && manager.plugin().unitary() != null && manager.plugin().unitary().enabled();
+    }
+
     public void save(FactionManager manager) {
         YamlConfiguration yaml = new YamlConfiguration();
+        boolean unitary = unitaryOn(manager);
 
         for (Faction f : manager.factions().values()) {
             String base = "factions." + f.id() + ".";
-            yaml.set(base + "name", f.name());
-            yaml.set(base + "description", f.description());
-            yaml.set(base + "government", f.governmentId());
-            yaml.set(base + "title", f.title());
-            yaml.set(base + "leader", f.leader().toString());
-            yaml.set(base + "treasury", f.treasury().balance());
-            yaml.set(base + "tax-rate", f.taxRate());
+            if (!suppressed(unitary, "name")) yaml.set(base + "name", f.name());
+            if (!suppressed(unitary, "description")) yaml.set(base + "description", f.description());
+            if (!suppressed(unitary, "government")) yaml.set(base + "government", f.governmentId());
+            if (!suppressed(unitary, "title")) yaml.set(base + "title", f.title());
+            if (!suppressed(unitary, "leader")) yaml.set(base + "leader", f.leader().toString());
+            if (!suppressed(unitary, "treasury")) yaml.set(base + "treasury", f.treasury().balance());
+            if (!suppressed(unitary, "tax-rate")) yaml.set(base + "tax-rate", f.taxRate());
             yaml.set(base + "open", f.open());
             yaml.set(base + "created-at", f.createdAt());
-            yaml.set(base + "gov-cooldown-until", f.govChangeCooldownUntil());
-            yaml.set(base + "transition-until", f.transitionUntil());
+            if (!suppressed(unitary, "gov-cooldown-until")) yaml.set(base + "gov-cooldown-until", f.govChangeCooldownUntil());
+            if (!suppressed(unitary, "transition-until")) yaml.set(base + "transition-until", f.transitionUntil());
             yaml.set(base + "offline-warned-at", f.offlineWarnedAt());
             yaml.set(base + "upkeep-debt-since", f.upkeepDebtSince());
             yaml.set(base + "president-term-end", f.presidentTermEnd());
@@ -71,16 +106,16 @@ public final class FactionStore {
             yaml.set(base + "interim-spend-day", f.interimSpendDay());
             yaml.set(base + "interim-spend-today", f.interimSpendToday());
             yaml.set(base + "succession-history", new ArrayList<>(f.successionHistory()));
-            if (f.constitution() != null) {
+            if (f.constitution() != null && !suppressed(unitary, "constitution")) {
                 saveConstitution(yaml, base + "constitution.", f.constitution(), true);
             }
             // Phase 2/3/4 faction state.
-            yaml.set(base + "doctrine", f.doctrineId());
-            yaml.set(base + "doctrine-cooldown-until", f.doctrineCooldownUntil());
-            yaml.set(base + "composition-status", f.compositionStatus());
-            yaml.set(base + "composition-race", f.compositionRace());
-            yaml.set(base + "composition-share", f.compositionShare());
-            yaml.set(base + "composition-distinct", f.compositionDistinctRaces());
+            if (!suppressed(unitary, "doctrine")) yaml.set(base + "doctrine", f.doctrineId());
+            if (!suppressed(unitary, "doctrine-cooldown-until")) yaml.set(base + "doctrine-cooldown-until", f.doctrineCooldownUntil());
+            if (!suppressed(unitary, "composition-status")) yaml.set(base + "composition-status", f.compositionStatus());
+            if (!suppressed(unitary, "composition-race")) yaml.set(base + "composition-race", f.compositionRace());
+            if (!suppressed(unitary, "composition-share")) yaml.set(base + "composition-share", f.compositionShare());
+            if (!suppressed(unitary, "composition-distinct")) yaml.set(base + "composition-distinct", f.compositionDistinctRaces());
             yaml.set(base + "watch-enabled", f.watchEnabled());
             yaml.set(base + "vampire-welcome", f.vampireWelcome());
             yaml.set(base + "sabotage-until", f.sabotageUntil());
@@ -89,7 +124,7 @@ public final class FactionStore {
             yaml.set(base + "alert-immune-until", f.alertImmuneUntil());
             yaml.set(base + "incite-until", f.inciteUntil());
             yaml.set(base + "instability-until", f.instabilityUntil());
-            yaml.set(base + "deputy", f.deputy() == null ? null : f.deputy().toString());
+            if (!suppressed(unitary, "deputy")) yaml.set(base + "deputy", f.deputy() == null ? null : f.deputy().toString());
             yaml.set(base + "rotation-index", f.rotationIndex());
             List<String> council = new ArrayList<>();
             for (UUID member : f.council()) {
@@ -131,14 +166,17 @@ public final class FactionStore {
                 yaml.set(base + "home.yaw", (double) f.homeYaw());
                 yaml.set(base + "home.pitch", (double) f.homePitch());
             }
-            for (Map.Entry<UUID, Faction.MemberData> e : f.members().entrySet()) {
-                String mb = base + "members." + e.getKey() + ".";
-                yaml.set(mb + "rank", e.getValue().rank.name());
-                yaml.set(mb + "joined-at", e.getValue().joinedAt);
-                yaml.set(mb + "contribution", e.getValue().lifetimeContribution);
+            if (!suppressed(unitary, "members")) {
+                for (Map.Entry<UUID, Faction.MemberData> e : f.members().entrySet()) {
+                    String mb = base + "members." + e.getKey() + ".";
+                    yaml.set(mb + "rank", e.getValue().rank.name());
+                    yaml.set(mb + "joined-at", e.getValue().joinedAt);
+                    yaml.set(mb + "contribution", e.getValue().lifetimeContribution);
+                }
             }
             // Phase 10 traditions.
-            yaml.set(base + "traditions-visibility", f.traditionsVisibility());
+            if (!suppressed(unitary, "traditions")) yaml.set(base + "traditions-visibility", f.traditionsVisibility());
+            if (!suppressed(unitary, "traditions")) {
             yaml.set(base + "legacy-slot-earned", f.legacySlotEarned());
             yaml.set(base + "legacy-war-won", f.legacyWarWon());
             yaml.set(base + "legacy-cathedral", f.legacyCathedralRaised());
@@ -155,6 +193,7 @@ public final class FactionStore {
             for (var e : f.traditionProgress().entrySet()) yaml.set(base + "tradition-progress." + e.getKey(), e.getValue());
             for (var e : f.traditionAvailable().entrySet()) yaml.set(base + "tradition-available." + e.getKey(), e.getValue());
             for (var e : f.traditionCooldowns().entrySet()) yaml.set(base + "tradition-cooldowns." + e.getKey(), e.getValue());
+            }
             yaml.set(base + "claims", new ArrayList<>(f.claims()));
             for (Map.Entry<String, Long> e : f.claimTimes().entrySet()) {
                 yaml.set(base + "claim-times." + e.getKey().replace(":", ";"), e.getValue());
@@ -162,9 +201,10 @@ public final class FactionStore {
         }
 
         for (Map.Entry<String, Relation> e : manager.relations().entrySet()) {
-            yaml.set("relations." + e.getKey(), e.getValue().name());
+            if (!suppressed(unitary, "relations")) yaml.set("relations." + e.getKey(), e.getValue().name());
         }
         for (Map.Entry<String, FactionManager.WarData> e : manager.wars().entrySet()) {
+            if (suppressed(unitary, "wars")) break;
             yaml.set("wars." + e.getKey() + ".since", e.getValue().since);
             yaml.set("wars." + e.getKey() + ".last-action", e.getValue().lastAction);
             yaml.set("wars." + e.getKey() + ".types", e.getValue().types);
@@ -306,6 +346,21 @@ public final class FactionStore {
             }
         } catch (IOException ex) {
             throw new IllegalStateException("Could not save " + file, ex);
+        }
+
+        // §U1 view write-through: shared fields land in the shared record under
+        // spine revision discipline. A contention failure is logged honestly and
+        // retried on the next save — never silently treated as saved.
+        if (unitary) {
+            for (Faction f : manager.factions().values()) {
+                try {
+                    manager.plugin().unitary().writeThrough(f, manager);
+                } catch (RuntimeException ex) {
+                    manager.plugin().getLogger().warning("[unitary] write-through failed for " + f.id() + ": " + ex.getMessage());
+                }
+            }
+            // §6: refresh this server's exported claim counts for the peer's combined-sprawl beats.
+            manager.plugin().unitary().exportClaimCounts(manager);
         }
     }
 
@@ -473,11 +528,17 @@ public final class FactionStore {
             for (String key : factionsSec.getKeys(false)) {
                 String base = "factions." + key + ".";
                 UUID id = UUID.fromString(key);
+                // §U1 fix wave: identity fields (name/government/title/leader) are
+                // suppressed locally while unitary is on — the load-fresh refresh at
+                // the end of load() applies the shared record over these defaults.
+                // The leader must therefore load null-safely (placeholder, replaced
+                // by the refresh whenever a shared record exists).
+                String leaderStr = yaml.getString(base + "leader");
                 Faction f = new Faction(id,
                         yaml.getString(base + "name", key),
                         yaml.getString(base + "government", "monarchy"),
                         yaml.getString(base + "title", ""),
-                        UUID.fromString(yaml.getString(base + "leader")),
+                        leaderStr == null ? new UUID(0L, 0L) : UUID.fromString(leaderStr),
                         yaml.getLong(base + "created-at", System.currentTimeMillis()));
                 f.setDescription(yaml.getString(base + "description", ""));
                 f.treasury().setBalance(yaml.getDouble(base + "treasury", 0.0));
@@ -789,5 +850,21 @@ public final class FactionStore {
         }
         manager.setLastUpkeepDate(yaml.getString("meta.last-upkeep-date", ""));
         manager.setLastTaxDate(yaml.getString("meta.last-tax-date", ""));
+
+        // §U1 view refresh: shared fields are read LOAD-FRESH from the shared
+        // record and applied over the local migration copy (§5). Factions with
+        // no shared record yet keep their local (1.6.11-era) state until the
+        // first save writes them through — the migration path of §7.
+        if (unitaryOn(manager)) {
+            for (Faction f : manager.factions().values()) {
+                try {
+                    manager.plugin().unitary().fresh(f.id())
+                            .ifPresent(rec -> manager.plugin().unitary().applyTo(rec, f, manager));
+                } catch (RuntimeException ex) {
+                    manager.plugin().getLogger().severe("[unitary] shared record for " + f.id()
+                            + " is unreadable — faction reported broken, local claims keep protecting their ground: " + ex.getMessage());
+                }
+            }
+        }
     }
 }

@@ -29,6 +29,30 @@ public final class FactionEvents {
                 + "|detail=" + safeDetail);
     }
 
+    /** §U1 §12.2: invasion notice is fully public — Bridge war-events post via this existing event path (no Bridge patch needed). */
+    public static void invasionDeclared(JavaPlugin plugin, Faction aggressor, Faction target, String actorName,
+                                        String targetServer, String targetRef, String windowText) {
+        emit(plugin, "invasion_declared", aggressor, actorName,
+                "INVASION: " + aggressor.name() + " will invade " + target.name() + " on " + targetServer
+                        + " — target: " + targetRef + " — window: " + windowText + " (24h public notice, JC-14)");
+    }
+
+    /** §U1 §12.5: invasion outcome post (Bridge war-events channel + both factions' chats read this line). */
+    public static void invasionSettled(JavaPlugin plugin, Faction aggressor, Faction target, String outcome,
+                                       int chunksTaken, double bond) {
+        emit(plugin, "invasion_settled", aggressor, null,
+                "INVASION SETTLED: " + aggressor.name() + " vs " + target.name() + " — outcome " + outcome
+                        + ", chunks taken " + chunksTaken + ", bond " + String.format(java.util.Locale.ROOT, "%.0f", bond)
+                        + ("LOSS".equals(outcome) ? " forfeited to the defender" : " returned"));
+    }
+
+    /** §U1 §8: a cross-server link proof completed — eligibility only; the merge itself runs offline (§7.2). */
+    public static void linkProven(JavaPlugin plugin, Faction f, String actorName, String peerId) {
+        emit(plugin, "link_proven", f, actorName,
+                "Cross-server link PROVEN for " + f.name() + " with record " + peerId
+                        + " — eligible for the offline merge procedure; nothing changes until then");
+    }
+
     public static void founded(JavaPlugin plugin, Faction f, String founderName) {
         emit(plugin, "founded", f, founderName, "A new faction rises: " + f.name()
                 + " (" + f.title() + ", " + f.governmentId() + ")");

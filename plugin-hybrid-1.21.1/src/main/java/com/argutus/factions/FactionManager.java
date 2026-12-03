@@ -152,6 +152,11 @@ public final class FactionManager {
     private com.argutus.factions.hook.NpcsHook npcsHook;
     public com.argutus.factions.hook.NpcsHook npcsHook() { if (npcsHook == null) npcsHook = new com.argutus.factions.hook.NpcsHook(plugin.getLogger()); return npcsHook; }
     private com.argutus.factions.hook.LettersHook lettersHook;
+    private com.argutus.factions.hook.CompaniesHook companiesHook;
+    public com.argutus.factions.hook.CompaniesHook companiesHook() { if (companiesHook == null) companiesHook = new com.argutus.factions.hook.CompaniesHook(plugin.getLogger()); return companiesHook; }
+    private com.argutus.factions.hook.MmoHook mmoHook;
+    public com.argutus.factions.hook.MmoHook mmoHook() { if (mmoHook == null) mmoHook = new com.argutus.factions.hook.MmoHook(plugin.getLogger()); return mmoHook; }
+
     public com.argutus.factions.hook.LettersHook lettersHook() { if (lettersHook == null) lettersHook = new com.argutus.factions.hook.LettersHook(plugin.getLogger()); return lettersHook; }
     /** Pending LETTER-form declarations awaiting a passed WAR vote: faction id -> "targetId|channel". */
     private final Map<UUID, String> pendingLetterWars = new HashMap<>();
@@ -527,13 +532,29 @@ public final class FactionManager {
     }
 
     public double upkeepFor(Faction f) {
+        return upkeepForClaims(f, f.claimCount());
+    }
+
+    /**
+     * §U1 §6 (fix wave A-1): upkeep priced on an explicit claim count — the
+     * unitary daily beat passes the COMBINED cross-server count so sprawl is
+     * priced as one figure through the shipped progressive bands; the local
+     * path passes this server's count exactly as 1.6.11 did.
+     */
+    public double upkeepForClaims(Faction f, int claims) {
         var cfg = plugin.getConfig();
         GovernmentModule gov = govOf(f);
         int free = gov == null ? 0 : gov.freeUpkeepChunks();
-        double raw = UpkeepMath.dailyUpkeep(f.claimCount(), free,
+        double raw = UpkeepMath.dailyUpkeep(claims, free,
                 cfg.getInt("land.upkeep-tier1-chunks", 20), cfg.getDouble("land.upkeep-tier1-rate", 2),
                 cfg.getInt("land.upkeep-tier2-chunks", 40), cfg.getDouble("land.upkeep-tier2-rate", 5),
                 cfg.getDouble("land.upkeep-tier3-rate", 10));
+        return UpkeepMath.applyMultiplier(raw, upkeepMultiplier(f));
+    }
+
+    /** The full government/doctrine/composition/status upkeep multiplier for a faction (no claim-count input). */
+    public double upkeepMultiplier(Faction f) {
+        GovernmentModule gov = govOf(f);
         double multiplier;
         if (isRegency(f) && gov instanceof MonarchyModule monarchy) {
             multiplier = monarchy.regencyUpkeepMultiplier();
@@ -553,7 +574,7 @@ public final class FactionManager {
         if (compositionOf(f) == CompositionStatus.ETHNOSTATE) {
             multiplier *= 0.90;
         }
-        double total = UpkeepMath.applyMultiplier(raw, multiplier);
+        double total = multiplier;
         // Sabotage: upkeep +100% while the sabotage lasts.
         if (System.currentTimeMillis() < f.sabotageUntil()) {
             total *= com.argutus.factions.logic.SpyMath.sabotageUpkeepMultiplier();
@@ -563,6 +584,39 @@ public final class FactionManager {
             total *= 1.25;
         }
         return total;
+    }
+
+    // ------------------------------------------------ §U1 unitary runtime (fix wave)
+
+    /** True when the unitary spine is live on this server. */
+    public boolean unitaryOn() {
+        return plugin != null && plugin.unitary() != null && plugin.unitary().enabled();
+    }
+
+    /**
+     * Owner gate (§4, fix wave A-4): returns a refusal sentence when this
+     * server may NOT perform the named structural act on this faction — the
+     * act is FILED on the shared record for the owner server instead, and the
+     * shared record is not mutated. Null = proceed. Unitary off = always null
+     * (1.6.11 behaviour, bit-for-bit).
+     */
+    public String structuralGate(Faction f, String act) {
+        if (!unitaryOn()) return null;
+        var svc = plugin.unitary();
+        if (svc.mayStructuralWrite(f.id())) return null;
+        String owner = svc.fresh(f.id())
+                .map(r -> com.argutus.factions.unitary.UnitaryLaw.ownerOf(r)).orElse("the other server");
+        svc.fileStructuralRequest(f.id(), act, act + " attempted on " + svc.serverId());
+        return "That is a structural act for " + f.name() + " — it can only be executed on its home server ("
+                + owner + "). Nothing was changed; the request has been filed there.";
+    }
+
+    /** ISO week stamp for the tax beat (yyyy-Www, §6). */
+    public String currentWeekStamp() {
+        java.time.LocalDate d = java.time.LocalDate.now(java.time.ZoneId.of(
+                plugin.getConfig().getString("timezone", "America/Detroit")));
+        java.time.temporal.WeekFields iso = java.time.temporal.WeekFields.ISO;
+        return d.get(iso.weekBasedYear()) + "-W" + String.format("%02d", d.get(iso.weekOfWeekBasedYear()));
     }
 
     // ---------- faction lifecycle ----------
@@ -781,6 +835,12 @@ public final class FactionManager {
 
     /** Apply a constitution amendment now: record + event + gazette line. */
     public void applyAmendment(Faction f, String article, String text, String via, String actorName) {
+        // §U1 §4 (fix wave A-4): a constitution amendment rewrites government state — structural, owner-only.
+        String gate = structuralGate(f, "constitution-amendment");
+        if (gate != null) {
+            plugin.getLogger().warning("[unitary] " + gate);
+            return;
+        }
         var c = f.constitution();
         if (c == null) return;
         c.amendments().add(new com.argutus.factions.model.Constitution.Amendment(
@@ -861,6 +921,12 @@ public final class FactionManager {
     }
 
     public void disbandFaction(Faction f) {
+        // §U1 §4 (fix wave A-4): disband is a structural write — owner server only.
+        String gate = structuralGate(f, "disband");
+        if (gate != null) {
+            plugin.getLogger().warning("[unitary] " + gate);
+            return;
+        }
         for (String claim : new ArrayList<>(f.claims())) {
             claimOwner.remove(claim);
         }
@@ -1432,6 +1498,11 @@ public final class FactionManager {
     }
 
     public String changeGovernment(Faction f, String governmentId, boolean chargeCost, String actorName) {
+        // §U1 §4 (fix wave A-4): government-change EXECUTION is a structural write — owner server only.
+        String gate = structuralGate(f, "government-change");
+        if (gate != null) {
+            return gate;
+        }
         if (f.interimSince() > 0) {
             return "An interim officer council cannot change the government.";
         }
@@ -1606,9 +1677,44 @@ public final class FactionManager {
                         + plugin.getConfig().getInt("tax.offline-warning-days", 3) + " days.");
             }
 
+            // §U1 §6 (fix wave A-1): under unitary, the upkeep beat runs ONCE —
+            // owner server only, claimed in-record via DailyBeats, priced on the
+            // COMBINED cross-server claim count, charged to the ONE treasury in
+            // the same mutation as the stamp. The loser stands down and reads
+            // the recorded outcome for its physical consequences (grace/drops).
+            boolean unitaryBeat = unitaryOn();
+            Boolean unitaryPaid = null; // null = shipped local path decides
             double upkeep = upkeepFor(f);
+            if (unitaryBeat) {
+                var svc = plugin.unitary();
+                svc.freshApply(f, this);
+                int combined = svc.combinedClaimCount(f, this);
+                upkeep = upkeepForClaims(f, combined);
+                var beats = new com.argutus.factions.unitary.DailyBeats(svc);
+                var outcome = beats.runUpkeep(f.id(), combined,
+                        govOf(f) == null ? 0 : govOf(f).freeUpkeepChunks(),
+                        upkeepMultiplier(f), todayKey());
+                switch (outcome) {
+                    case PAID -> unitaryPaid = Boolean.TRUE;
+                    case UNPAID -> unitaryPaid = Boolean.FALSE;
+                    case STOOD_DOWN -> {
+                        String res = beats.upkeepResult(f.id(), todayKey());
+                        if ("PAID".equals(res)) unitaryPaid = Boolean.TRUE;
+                        else if ("UNPAID".equals(res)) unitaryPaid = Boolean.FALSE;
+                    }
+                    case NOT_OWNER -> {
+                        String res = beats.upkeepResult(f.id(), todayKey());
+                        if ("PAID".equals(res)) unitaryPaid = Boolean.TRUE;
+                        else if ("UNPAID".equals(res)) unitaryPaid = Boolean.FALSE;
+                        // No result yet: the owner has not run today's beat — this
+                        // server judges no money and drops nothing today (§6).
+                    }
+                    case NO_RECORD -> { /* migration state: shipped local path below */ }
+                }
+                svc.freshApply(f, this); // local treasury now mirrors the one treasury
+            }
             if (upkeep > 0) {
-                if (payUpkeep(f, upkeep)) {
+                if (unitaryPaid != null ? unitaryPaid : payUpkeep(f, upkeep)) {
                     f.setUpkeepDebtSince(0);
                 } else {
                     long grace = graceHours(f);
@@ -1644,7 +1750,10 @@ public final class FactionManager {
 
             // Watch upkeep (Phase 2 counter-espionage): 25/day from the treasury,
             // auto-off when the treasury cannot pay; disabled while sabotaged.
-            if (f.watchEnabled()) {
+            if (f.watchEnabled() && (!unitaryOn() || plugin.unitary().mayStructuralWrite(f.id()))) {
+                // §U1: under unitary the Watch is charged ONCE, by the owner server,
+                // against the one treasury — the peer's daily pass skips the charge
+                // (mayStructuralWrite is the owner test; the Watch stays enabled locally).
                 if (now < f.sabotageUntil()) {
                     // Watch is blinded by sabotage - no charge, no protection.
                 } else if (f.treasury().withdraw(plugin.getConfig().getDouble("espionage.watch-daily-cost", 25))) {
@@ -1767,7 +1876,22 @@ public final class FactionManager {
             plugin.politics().weeklyRollovers();
         }
 
+        // §U1 §6 (fix wave A-1): the tax beat is claimed per faction below.
+        var taxBeats = unitaryOn() ? new com.argutus.factions.unitary.DailyBeats(plugin.unitary()) : null;
+        String taxStamp = unitaryOn() ? currentWeekStamp() : null;
         for (Faction f : new ArrayList<>(factions.values())) {
+            if (taxBeats != null) {
+                // One roster, one treasury, ONE collection: owner claims the
+                // in-record stamp; the loser stands down for this faction.
+                plugin.unitary().freshApply(f, this);
+                var taxOutcome = taxBeats.claimTax(f.id(), taxStamp);
+                if (taxOutcome == com.argutus.factions.unitary.DailyBeats.BeatOutcome.STOOD_DOWN
+                        || taxOutcome == com.argutus.factions.unitary.DailyBeats.BeatOutcome.NOT_OWNER) {
+                    continue; // the one collection runs on the owner / already ran
+                }
+                // WON: this server collects. NO_RECORD: migration state — collect locally as 1.6.11 did.
+                plugin.unitary().freshApply(f, this);
+            }
             GovernmentModule gov = govOf(f);
             boolean established = TaxMath.offlineTaxApplies(f.memberCount(), f.claimCount(),
                     plugin.getConfig().getInt("tax.offline-min-members", 5),

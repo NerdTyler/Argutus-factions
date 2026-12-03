@@ -1227,6 +1227,23 @@ public final class PoliticsEngine {
                         + "(only holy-site or co-religionist-majority claims may change hands).";
             }
         }
+        // §U1 §12.4 (fix wave A-3): the invasion rails gate — when an invasion
+        // operation stands between these factions on THIS server, the attempt
+        // is judged against the op's rails state FRESH (presence re-evaluated
+        // at this moment, not a cached heartbeat verdict) before any money moves.
+        if (manager.unitaryOn()) {
+            var svc = manager.plugin().unitary();
+            svc.freshApply(mine, manager); // §5: the treasury judged below is the ONE treasury, load-fresh
+            java.util.Map<java.util.UUID, String> online = new java.util.HashMap<>();
+            for (org.bukkit.entity.Player p : org.bukkit.Bukkit.getOnlinePlayers()) {
+                online.put(p.getUniqueId(), svc.serverId());
+            }
+            String gate = new com.argutus.factions.unitary.InvasionRuntime(svc).railsGate(
+                    mine.id(), owner.id(), key, System.currentTimeMillis(), online, null);
+            if (gate != null) {
+                return gate;
+            }
+        }
         double cost = cfg().getDouble("raiding.overclaim-cost", 100);
         if (!mine.treasury().withdraw(cost)) {
             return "The treasury cannot afford the " + FactionManager.money(cost) + " overclaim.";
@@ -1234,6 +1251,12 @@ public final class PoliticsEngine {
         mine.setOverclaimCooldownUntil(System.currentTimeMillis()
                 + cfg().getLong("raiding.overclaim-cooldown-hours", 24) * 60L * 60 * 1000);
         manager.transferClaim(owner, mine, key);
+        // §U1 §12.5 (fix wave A-3): a chunk taken under an invasion operation is
+        // the operation's win fact — record it on the attacker's shared record.
+        if (manager.unitaryOn()) {
+            new com.argutus.factions.unitary.InvasionRuntime(manager.plugin().unitary())
+                    .recordChunkTaken(mine.id(), owner.id());
+        }
         manager.noteWarAction(mine, owner);
         manager.announce(mine, "&cOverclaimed " + key + " from " + owner.name() + "!");
         manager.announce(owner, "&4" + mine.name() + " overclaimed your chunk " + key + "!");

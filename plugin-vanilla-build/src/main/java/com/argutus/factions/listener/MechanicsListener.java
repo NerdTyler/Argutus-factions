@@ -491,6 +491,16 @@ public final class MechanicsListener implements Listener {
         }
         manager.noteWarAction(killerFaction, victimFaction);
 
+        // §U1 §12.4 (fix wave A-3): invasion kill scoring — an in-window kill
+        // inside the operation's named target scores DOUBLE into the op's
+        // ledger (JC-19), judged load-fresh on the shared record.
+        if (manager.unitaryOn()) {
+            String victimChunk = FactionManager.chunkKey(victim.getWorld().getName(),
+                    victim.getLocation().getBlockX() >> 4, victim.getLocation().getBlockZ() >> 4);
+            new com.argutus.factions.unitary.InvasionRuntime(manager.plugin().unitary())
+                    .recordKill(killerFaction.id(), victimFaction.id(), victimChunk, System.currentTimeMillis());
+        }
+
         // Warband kill bounty: 5% of the victim's balance, floor-protected, only for a Warband killer.
         if ("warband".equals(killerFaction.governmentId())
                 && manager.govOf(killerFaction) instanceof WarbandModule warband) {

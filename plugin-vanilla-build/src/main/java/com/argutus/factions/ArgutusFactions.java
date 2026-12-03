@@ -32,6 +32,8 @@ import java.util.ArrayList;
 public final class ArgutusFactions extends JavaPlugin {
 
     private FactionManager manager;
+    private com.argutus.factions.unitary.UnitaryService unitary;
+    private com.argutus.factions.unitary.InvasionRuntime invasionRuntime;
     private PoliticsEngine politics;
     private PickMenu pickMenu;
     private FCommand fcommand;
@@ -61,6 +63,11 @@ public final class ArgutusFactions extends JavaPlugin {
         FactionStore store = new FactionStore(new File(getDataFolder(), "factions.yml"));
         manager = new FactionManager(this, govs, store);
         manager.setEconomy(economy);
+        // §U1 (1.6.12): the unitary Shard-and-Refresh service must exist BEFORE
+        // load() so the store's load path can refresh shared fields load-fresh.
+        unitary = new com.argutus.factions.unitary.UnitaryService(
+                getConfig().getBoolean("unitary.enabled", true), getDataFolder(), getConfig(),
+                getDescription().getVersion(), getLogger());
         manager.load();
         // v1.4.0: constitution migration (MIGRATION + reviewPending) + succession activity grace.
         manager.migrateConstitutionsAndSuccession();
@@ -91,6 +98,48 @@ public final class ArgutusFactions extends JavaPlugin {
             getCommand("faction").setTabCompleter(command);
         }
 
+        // §U1 §12 (fix wave A-3): the invasion runtime heartbeat — presence is
+        // re-evaluated on the §13 invasion.presence-check-seconds cadence,
+        // windows settle at close, and crashed forfeit transfers reconcile.
+        // Boot reconciliation runs once shortly after enable (§14).
+        if (unitary != null && unitary.enabled()) {
+            invasionRuntime = new com.argutus.factions.unitary.InvasionRuntime(unitary);
+            invasionRuntime.setEvents(new com.argutus.factions.unitary.InvasionRuntime.Events() {
+                @Override public void railsChanged(com.argutus.factions.unitary.InvasionOps.Op op, boolean live, int defenders) {
+                    Faction atk = manager.byId(op.attackerId);
+                    Faction def = manager.byId(op.defenderId);
+                    String line = live
+                            ? "&cThe invasion rails are LIVE — " + defenders + " defenders stand on this server."
+                            : "&eThe invasion rails have CLOSED — the defenders have left the field.";
+                    if (atk != null) manager.announce(atk, line);
+                    if (def != null) manager.announce(def, line);
+                }
+                @Override public void settled(com.argutus.factions.unitary.InvasionOps.Op op,
+                                              com.argutus.factions.unitary.InvasionOps.Outcome outcome) {
+                    Faction atk = manager.byId(op.attackerId);
+                    Faction def = manager.byId(op.defenderId);
+                    if (atk != null && def != null) {
+                        com.argutus.factions.hook.FactionEvents.invasionSettled(
+                                ArgutusFactions.this, atk, def, outcome.name(), op.chunksTaken, op.bond);
+                        String line = "&eInvasion settled: " + outcome.name() + " — " + op.chunksTaken
+                                + " chunk(s) taken, bond " + FactionManager.money(op.bond)
+                                + (outcome == com.argutus.factions.unitary.InvasionOps.Outcome.LOSS
+                                        ? " forfeited to the defender." : " returned.");
+                        manager.announce(atk, line);
+                        manager.announce(def, line);
+                    }
+                }
+            });
+            long periodTicks = Math.max(20L, unitary.config().invasionPresenceCheckSeconds * 20L);
+            Bukkit.getScheduler().runTaskTimer(this, this::invasionTick, periodTicks, periodTicks);
+            Bukkit.getScheduler().runTaskLater(this, () -> {
+                if (invasionRuntime != null) {
+                    int done = invasionRuntime.reconcileForfeits();
+                    if (done > 0) getLogger().info("[unitary] boot reconciliation completed " + done + " pending invasion forfeit(s).");
+                }
+            }, 100L);
+        }
+
         // Minute tick: schedule checks (upkeep/tax in Detroit time), vote resolution, luck sync, duel expiry.
         Bukkit.getScheduler().runTaskTimer(this, this::minuteTick, 1200L, 1200L);
         // Hourly tick (v1.4.0): succession stages + due pending constitution amendments.
@@ -119,8 +168,38 @@ public final class ArgutusFactions extends JavaPlugin {
         return manager;
     }
 
+    /** §U1: the unitary service (inert when unitary.enabled is false). */
+    public com.argutus.factions.unitary.UnitaryService unitary() {
+        return unitary;
+    }
+
+    /** §U1 §10 seam (NPCs Director claim-first reflects on this): the fresh shared record, or null when it cannot be judged. */
+    public com.argutus.factions.unitary.SharedRecord unitarySharedRecordFresh(java.util.UUID factionId) {
+        return unitary == null ? null : unitary.sharedRecordFresh(factionId);
+    }
+
+    /** §U1 §10 seam: claim a faction-global Director act in the shared record first; false = refuse-don't-guess. */
+    public boolean unitaryClaimDirectorAct(java.util.UUID factionId, String actKey, String dayStamp) {
+        return unitary != null && unitary.claimDirectorAct(factionId, actKey, dayStamp);
+    }
+
     public PoliticsEngine politics() {
         return politics;
+    }
+
+    /** §U1 §12 (fix wave A-3): the wired invasion runtime (null when unitary is off). */
+    public com.argutus.factions.unitary.InvasionRuntime invasionRuntime() {
+        return invasionRuntime;
+    }
+
+    /** Invasion heartbeat: presence judged LIVE — the online map is this server's players, on this server. */
+    private void invasionTick() {
+        if (invasionRuntime == null || unitary == null) return;
+        java.util.Map<java.util.UUID, String> online = new java.util.HashMap<>();
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            online.put(p.getUniqueId(), unitary.serverId());
+        }
+        invasionRuntime.tick(System.currentTimeMillis(), online, null);
     }
 
     public com.argutus.factions.hook.BlueMapHook blueMapHook() {

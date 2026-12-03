@@ -153,4 +153,45 @@ public final class FaithHook {
             return v instanceof Boolean b ? b : null;
         } catch (ReflectiveOperationException | RuntimeException e) { return null; }
     }
+
+    // F-1 (1.6.12): OPTIONAL probe - the state faith's temple location for
+    // this faction ("world;x;y;z", Faith's Temple.locRef), resolved in its
+    // OWN try/catch off FaithManager.temples(); null when Faith is absent,
+    // the faction has no state faith, or no temple of it is registered to
+    // the faction. Never a hook failure.
+    private boolean templeResolved;
+    private Method faithManagerM, templesM, templeReligionM, templeFactionM, templeCustodianM, templeLocM;
+    public String templeLocationOf(UUID factionId) {
+        if (!available() || factionId == null) return null;
+        String faithId = stateFaithOf(factionId);
+        if (faithId == null || faithId.isBlank()) return null;
+        if (!templeResolved) {
+            templeResolved = true;
+            try {
+                faithManagerM = faithPlugin.getClass().getMethod("manager");
+                Object mgr = faithManagerM.invoke(faithPlugin);
+                if (mgr == null) return null;
+                templesM = mgr.getClass().getMethod("temples");
+                Class<?> templeClass = Class.forName("com.argutus.faith.model.Temple");
+                templeReligionM = templeClass.getMethod("religionId");
+                templeFactionM = templeClass.getMethod("factionId");
+                templeCustodianM = templeClass.getMethod("custodianFactionId");
+                templeLocM = templeClass.getMethod("locRef");
+            } catch (ReflectiveOperationException | RuntimeException e) { templesM = null; }
+        }
+        if (templesM == null) return null;
+        try {
+            Object mgr = faithManagerM.invoke(faithPlugin);
+            Object list = templesM.invoke(mgr);
+            if (!(list instanceof java.util.List<?> temples)) return null;
+            for (Object t : temples) {
+                if (!faithId.equals(String.valueOf(templeReligionM.invoke(t)))) continue;
+                if (factionId.equals(templeFactionM.invoke(t)) || factionId.equals(templeCustodianM.invoke(t))) {
+                    Object loc = templeLocM.invoke(t);
+                    return loc == null ? null : String.valueOf(loc);
+                }
+            }
+        } catch (ReflectiveOperationException ignored) {}
+        return null;
+    }
 }

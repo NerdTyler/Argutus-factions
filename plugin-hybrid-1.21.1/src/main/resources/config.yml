@@ -301,3 +301,45 @@ traditions:
 # First-refusal veto seam (Phase 10, R15 - Factions owns it, Crown cites it).
 veto:
   refusal-window-days: 3      # default window when Crown registers a discovery without an end time (mirrors Crown charters.refusal-window-days)
+
+# F-1 (1.6.12): faction quests (MMO-DESIGN §10 IA-3). Rewards are escrowed
+# from the faction treasury onto the Companies board; ArgutusMmo judges.
+quests:
+  enabled: true
+  per-quest-cap: 1000        # leader per-quest cap (matches the module's IA-5 cap)
+  officer-cap-divisor: 2     # a spend-granted officer's cap = per-quest-cap / this
+  f1-count: 3                # F1 war service: credited enemy kills required
+  f2-radius: 1               # F2 scout: chunks are (2r+1)^2 around the poster (r=1 -> 3x3)
+  f3-minutes: 10             # F3 muster duty: minutes present at the muster point
+  f4-minutes: 10             # F4 hold the site: minutes present at the site
+  f4-radius: 16              # F4 hold the site: presence radius in blocks
+
+# §U1 (1.6.12): Unitary Factions & Cross-Server Invasion — one faction record
+# spanning both servers (Shard-and-Refresh spine). enabled:false returns to
+# 1.6.11 per-server behaviour and is a valid rollback ONLY before the first
+# merge executes; after a merge, rollback is restore-from-backup (§16).
+unitary:
+  enabled: true
+  shared-dir: "shared/factions"
+  server-id: "hybrid"
+  lock-stale-seconds: 30
+  lock-wait-millis: 250
+
+link:
+  code-expiry-hours: 24
+  code-max-attempts: 3
+
+invasion:
+  notice-hours: 24
+  window-hours: 4
+  schedule-max-days: 7
+  bond: 500
+  defenders-required: 2
+  defender-min-rank: "MEMBER"
+  presence-check-seconds: 60
+  presence-grace-minutes: 15
+  target-radius-chunks: 3
+  target-kill-score-multiplier: 2
+  npc-defenders-required: 3
+  max-windows-per-war-week: 2
+  same-target-gap-hours: 72
