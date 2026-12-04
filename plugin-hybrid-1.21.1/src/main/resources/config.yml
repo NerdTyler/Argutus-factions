@@ -343,3 +343,10 @@ invasion:
   npc-defenders-required: 3
   max-windows-per-war-week: 2
   same-target-gap-hours: 72
+
+# Territory alerts (1.6.13): a personal action-bar line when a player
+# crosses into or out of claimed land (faction territory or company
+# land). Per-player toggle: /f territory on|off (default on). This is
+# the server-wide master switch; absent = enabled (code default).
+territory-alerts:
+  enabled: true

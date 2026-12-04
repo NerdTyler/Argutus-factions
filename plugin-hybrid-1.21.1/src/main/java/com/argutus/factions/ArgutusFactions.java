@@ -37,6 +37,7 @@ public final class ArgutusFactions extends JavaPlugin {
     private PoliticsEngine politics;
     private PickMenu pickMenu;
     private FCommand fcommand;
+    private com.argutus.factions.store.TerritoryAlertStore territoryAlertStore;
     private com.argutus.factions.gui.FactionMenu menu;
     private com.argutus.factions.hook.BlueMapHook blueMapHook;
     private com.argutus.factions.hook.ConstitutionHook constitutionHook;
@@ -81,6 +82,14 @@ public final class ArgutusFactions extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new ProtectionListener(this), this);
         getServer().getPluginManager().registerEvents(new ChatListener(this), this);
         getServer().getPluginManager().registerEvents(new MechanicsListener(this), this);
+
+        // Territory alerts (1.6.13): personal action-bar line when a
+        // player crosses into or out of faction/company claimed land.
+        territoryAlertStore = new com.argutus.factions.store.TerritoryAlertStore(
+                new File(getDataFolder(), "territory-alerts.yml"), getLogger());
+        territoryAlertStore.load();
+        getServer().getPluginManager().registerEvents(
+                new com.argutus.factions.listener.TerritoryListener(this, territoryAlertStore), this);
 
         FCommand command = new FCommand(this);
         this.fcommand = command;
@@ -166,6 +175,11 @@ public final class ArgutusFactions extends JavaPlugin {
 
     public FactionManager manager() {
         return manager;
+    }
+
+    /** Territory alerts (1.6.13): the per-player border-alert toggle store (/f territory). */
+    public com.argutus.factions.store.TerritoryAlertStore territoryAlerts() {
+        return territoryAlertStore;
     }
 
     /** §U1: the unitary service (inert when unitary.enabled is false). */

@@ -2320,3 +2320,22 @@ Surface + documentation only — no behaviour, rule, gate, price, config key or 
 - **SMALL-8 — named absence.** The F-1 notes above now state plainly that NPC-faction quest posting does not exist on the Factions side (leader/officer posting only; Directors post through the NPCs pass per IA-3).
 
 **Tests:** new `ParityMopup1612Test` source-wiring pins in the ParityFix166/167 pattern (help carries the quest line; top-level completion offers quest/link/invasion and gates `admin` on the permission; quest subcommand/family completion; cancel completion scoped to the sender's own faction; the SPEC naming). Full suites green on both variants (369 cross5 baseline + the new pins).
+
+## Changelog — 1.6.13 / 1.6.13-hybrid1 (TERRITORY ALERTS — personal border-crossing notifications, Tyler's order 2026-12-03)
+
+**The ask.** "Add a personal notification saying when you leave and enter faction or company claimed land." One notification path, in ArgutusFactions (this plugin): faction claims are native here (`FactionManager.claimOwnerAt`), and company claims are read through the EXISTING `CompaniesHook` — extended with one success-only lazy read (`companyClaimAt(chunkKey)` → `CompanyManager.companyAt` + `Company.id()/name()`), so ArgutusCompanies is untouched and no second notification system exists. (Companies DO claim chunks in their own right — `Company.claims()`, with the faction underneath recorded as landlord, and wilderness company claims exist — so a chunk's territory is genuinely two levels.)
+
+**Territory model (`logic/TerritoryLogic`, pure + unit-tested).** A position's territory = (faction owner, company owner), each by chunk key `world:cx:cz`, owners compared by id only (a rename under a standing player is not a crossing). A notification fires ONLY when the territory changes between chunks — movement inside one claim is silent. Lines (raw &-coded, rendered on the ACTION BAR, personal to the crossing player only; at most two, leave before enter; a second line is staggered ~2.5s and dropped if a newer crossing supersedes it):
+
+- Enter faction: `&eEntered &6<Name> &eterritory` — e.g. "Entered Argutus territory"
+- Leave faction: `&7Left &6<Name> &7territory`
+- Enter company: `&eEntered &6<Name> &eland` — e.g. "Entered MecCorp land"
+- Leave company: `&7Left &6<Name> &7land`
+
+**Precedence (documented design call).** The company claim is the inner, more specific territory and takes the headline: when the company level changes, its lines are the notification. The faction level is announced only when the crossing ENDS off company land — so stepping off a company plot into a different faction's bare land still names the faction entered ("Left MecCorp land" → "Entered Resurection territory"), stepping off a plot into the SAME faction's land says only "Left MecCorp land" (no false "Entered"), and a landlord change under an unchanged company is silent. Wilderness has no "entered" line of its own: leaving the last claim is the whole message ("Left X territory").
+
+**Trigger & state (`listener/TerritoryListener`).** PlayerMoveEvent (MONITOR), fast-pathed unless the chunk actually changed; teleports ride the same event. Join and respawn SEED the tracked territory silently (a login is not a border crossing); quit clears it; a first sighting after a mid-session reload seeds from the FROM side, so nothing is announced retroactively. Players only — NPC citizens are not Bukkit players and never reach the listener.
+
+**Toggle.** `/f territory [on|off]` (in the /f family; help line + tab completion included). Default ON. Persisted per player in `territory-alerts.yml` in the plugin data folder (opt-outs only, saved on change) via `store/TerritoryAlertStore`. Master switch `territory-alerts.enabled` in config (default true; the code carries the default when a live config predates the section — live configs are NOT overwritten by this ship).
+
+**Tests.** New `TerritoryLogicTest` (16: no-change/rename silence, wilderness↔faction, direct A→B crossing order, company claims with/without a landlord, plot↔surrounding-land, cross-faction company hops, precedence suppression, null-as-wilderness) and `TerritoryAlertStoreTest` (5: default on, opt-out persistence across reload, opt back in, per-player independence, corrupt-line tolerance). Full suites: 402/402 on both variants (381 baseline + 21 new).

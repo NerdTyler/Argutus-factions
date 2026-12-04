@@ -150,6 +150,45 @@ public final class CompaniesHook {
         return out;
     }
 
+    // ---------- territory reads (1.6.13) ----------
+    // CompanyManager.companyAt(String chunkKey) -> Company(id(), name()).
+    // Resolved lazily and SUCCESS-ONLY, like Companies' own FactionsHook
+    // sub-resolvers: a failure here retries on the next call and can
+    // never latch or disturb the contract path above.
+
+    /** Snapshot of a company claim: the company claiming one chunk. */
+    public record CompanyClaimInfo(UUID id, String name) {}
+
+    private Method companyAtM, coIdM, coNameM;
+    private boolean companyReadReady;
+
+    private boolean resolveCompanyRead() {
+        if (companyReadReady) return true;
+        if (!resolve()) return false;
+        try {
+            companyAtM = manager.getClass().getMethod("companyAt", String.class);
+            Class<?> companyClass = Class.forName("com.argutus.companies.model.Company");
+            coIdM = companyClass.getMethod("id");
+            coNameM = companyClass.getMethod("name");
+            companyReadReady = true;
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** The company claiming this chunk ("world:cx:cz"), or null for no company claim / hook down. */
+    public CompanyClaimInfo companyClaimAt(String chunkKey) {
+        if (chunkKey == null || !resolveCompanyRead()) return null;
+        try {
+            Object co = companyAtM.invoke(manager, chunkKey);
+            if (co == null) return null;
+            return new CompanyClaimInfo((UUID) coIdM.invoke(co), (String) coNameM.invoke(co));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
     private ContractInfo info(Object ct) {
         try {
             return new ContractInfo((UUID) ctId.invoke(ct),

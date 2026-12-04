@@ -200,6 +200,7 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             case "unclaim" -> unclaim(player);
             case "claims" -> claims(player);
             case "map" -> map(player);
+            case "territory" -> territory(player, args);
             case "home" -> home(player);
             case "sethome" -> sethome(player);
             case "desc" -> desc(player, args);
@@ -265,6 +266,7 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 "&e/f leave &7/ &ekick <player> &7/ &epromote &7/ &edemote <player>",
                 "&e/f claim &7/ &eunclaim &7/ &eclaims &7/ &ehome &7/ &esethome",
                 "&e/f map &7- chunk map around you (north-up; also in the GUI: Claims > Chunk Map)",
+                "&e/f territory on|off &7- personal alert when you enter/leave claimed land (default on)",
                 "&e/f tax &7- your projected weekly levy   &e/f settax <pct>",
                 "&e/f deposit <amt> &7/ &ewithdraw <amt> &7/ &ebalance &7- treasury",
                 "&e/f gov <government> &7- change government (500, 7d cooldown)",
@@ -984,6 +986,41 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
      * everyone, the factionless included (scouting). All derivation lives
      * in ClaimMap; this is rendering only.
      */
+    /**
+     * Territory alerts (1.6.13): /f territory [on|off] — the personal
+     * action-bar line on crossing into or out of claimed land (faction
+     * or company). Default on; the choice persists per player
+     * (TerritoryAlertStore). No argument reports the current state.
+     */
+    private void territory(Player player, String[] args) {
+        com.argutus.factions.store.TerritoryAlertStore store = plugin.territoryAlerts();
+        if (store == null) {
+            m().msg(player, "&cTerritory alerts are not available right now.");
+            return;
+        }
+        if (!plugin.getConfig().getBoolean("territory-alerts.enabled", true)) {
+            m().msg(player, "&7Territory alerts are disabled on this server.");
+            return;
+        }
+        if (args.length < 2) {
+            m().msg(player, "&7Territory alerts are " + (store.alertsOn(player.getUniqueId())
+                    ? "&aON &7- you are told when you enter or leave claimed land. &e/f territory off &7to silence them."
+                    : "&cOFF &7- border crossings are silent for you. &e/f territory on &7to hear them again."));
+            return;
+        }
+        switch (args[1].toLowerCase()) {
+            case "on" -> {
+                store.setAlerts(player.getUniqueId(), true);
+                m().msg(player, "&aTerritory alerts ON &7- entering or leaving claimed land will tell you.");
+            }
+            case "off" -> {
+                store.setAlerts(player.getUniqueId(), false);
+                m().msg(player, "&7Territory alerts OFF &7- border crossings are silent for you.");
+            }
+            default -> m().msg(player, "&cUsage: /f territory [on|off]");
+        }
+    }
+
     private void map(Player player) {
         Location loc = player.getLocation();
         String world = loc.getWorld().getName();
@@ -3441,7 +3478,7 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
         List<String> out = new ArrayList<>();
         if (args.length == 1) {
             for (String s : List.of("menu", "gui", "help", "create", "disband", "info", "list", "invite", "accept", "deny",
-                    "join", "leave", "kick", "promote", "demote", "claim", "unclaim", "claims", "map", "home",
+                    "join", "leave", "kick", "promote", "demote", "claim", "unclaim", "claims", "map", "territory", "home",
                     "sethome", "desc", "rename", "open", "close", "tax", "settax", "deposit", "withdraw",
                     "balance", "gov", "title", "chat", "ally", "truce", "neutral", "war", "peace", "vote",
                     "elect", "challenge", "crown", "doctrine", "coup", "revolt", "exile", "pardon", "spy",
@@ -3499,6 +3536,10 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 if (s.startsWith(args[1].toLowerCase())) out.add(s);
             }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("watch")) {
+            for (String s : List.of("on", "off")) {
+                if (s.startsWith(args[1].toLowerCase())) out.add(s);
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("territory")) {
             for (String s : List.of("on", "off")) {
                 if (s.startsWith(args[1].toLowerCase())) out.add(s);
             }
