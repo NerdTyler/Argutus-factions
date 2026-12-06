@@ -272,6 +272,24 @@ public final class FactionManager {
         }
     }
 
+    /**
+     * Rebuild this faction's slice of the player -> faction index from its
+     * CURRENT roster (1.6.14). registerLoaded only ever indexes the roster
+     * the LOCAL load saw — under unitary mode that load is roster-less, and
+     * the shared roster arrives afterwards via UnitaryService.applyTo, which
+     * replaces f.members() wholesale. Without this sync every shared-roster
+     * member resolved as factionless after startup. Entries pointing at
+     * this faction are dropped first, so a member the shared record removed
+     * loses their index entry; the live roster is then re-indexed.
+     * Idempotent — safe on every refresh, not just the load-time one.
+     */
+    public void reindexFaction(Faction f) {
+        playerFaction.values().removeIf(f.id()::equals);
+        for (UUID member : f.members().keySet()) {
+            playerFaction.put(member, f.id());
+        }
+    }
+
     public void save() {
         store.save(this);
     }

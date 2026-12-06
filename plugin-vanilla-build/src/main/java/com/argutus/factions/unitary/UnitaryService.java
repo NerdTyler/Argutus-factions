@@ -359,6 +359,11 @@ public final class UnitaryService {
             md.lifetimeContribution = e.getValue().contribution;
             f.members().put(e.getKey(), md);
         }
+        // 1.6.14: the roster was just replaced wholesale — rebuild the
+        // manager's player -> faction index for this faction, or every
+        // member above keeps resolving as factionless (registerLoaded only
+        // indexed the roster-less local load).
+        manager.reindexFaction(f);
         for (var e : r.relations.entrySet()) {
             manager.relations().put(FactionManager.pairKey(f.id(), e.getKey()), Relation.fromName(e.getValue()));
         }

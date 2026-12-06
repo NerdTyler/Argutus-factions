@@ -590,4 +590,17 @@ class UnitaryRuntimeFixTest {
         String svc = source("unitary/UnitaryService.java");
         assertTrue(svc.contains("mergeInto(cur, local, base)"), "write-through is the three-way field merge (A-2)");
     }
+
+    // ------------------------------------------- 1.6.14 player-faction index
+
+    @Test void wiring_applyToRebuildsPlayerFactionIndex() throws Exception {
+        String svc = source("unitary/UnitaryService.java");
+        assertTrue(svc.contains("manager.reindexFaction(f)"),
+                "applyTo must rebuild the player->faction index after replacing the roster (1.6.14)");
+        String mgr = source("FactionManager.java");
+        assertTrue(mgr.contains("public void reindexFaction(Faction f)"),
+                "manager exposes the index sync applyTo calls");
+        assertTrue(mgr.contains("playerFaction.values().removeIf(f.id()::equals)"),
+                "the sync drops stale entries for the faction before re-indexing its roster");
+    }
 }
