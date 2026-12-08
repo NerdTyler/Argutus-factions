@@ -283,6 +283,7 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 "&e/f secede <name> &7(Feudal lord) &7/ &e/f civilwar amnesty|exile|survive &7/ &e/f overclaim &7(war only)",
                 "&e/f desc <text>|clear &7/ &erename <name> &7/ &eopen &7/ &eclose &7/ &edisband",
                 "&e/f policy vampirewelcome on|off &7- vampires of any race welcome here (leader)",
+                "&e/f policy werewolfwelcome on|off &7- werewolves of any race welcome here (leader)",
                 "&e/f heir <player> &7- name your succession heir (leader) &7/ &e/f heir clear",
                 "&e/f constitution &7- read your constitution &7/ &e/f constitution amend <article> <text>",
                 "&e/f military &7- your service record, payroll, postings, musters, reserves, crisis & prestige",
@@ -391,6 +392,9 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 + " &7| Crisis: &f" + f.military().crisisKind()));
         if (f.vampireWelcome()) {
             player.sendMessage(FactionManager.color("&dPolicy: vampires of any race are welcome here."));
+        }
+        if (f.werewolfWelcome()) {
+            player.sendMessage(FactionManager.color("&dPolicy: werewolves of any race are welcome here."));
         }
         if ("oligarchy".equals(f.governmentId())) {
             StringBuilder board = new StringBuilder();
@@ -2860,37 +2864,59 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
         if (f.vampireWelcome()) {
             m().msg(player, "&dPolicy: vampires of any race are welcome here.");
         }
+        if (f.werewolfWelcome()) {
+            m().msg(player, "&dPolicy: werewolves of any race are welcome here.");
+        }
         if (m().isCursed(f)) {
             m().msg(player, "&5Your Theocracy is CURSED: Strength at the Cursed Altar, +25% vs living mobs, "
                     + "fire-resistant rebirth - and holy ground burns you.");
         }
     }
 
-    /** Faction policies (v1.4.1). Currently: vampirewelcome - vampires of any race are welcome here. Leader only. */
+    /**
+     * Faction policies (v1.4.1; werewolf parity v1.6.15). vampirewelcome -
+     * vampires of any race are welcome here; werewolfwelcome - werewolves of
+     * any race are welcome here. The two policies are independent booleans
+     * with identical shape and defaults. Leader only.
+     */
     private void policy(Player player, String[] args) {
         if (needFaction(player)) {
             return;
         }
         Faction f = own(player);
-        if (args.length < 2 || !args[1].equalsIgnoreCase("vampirewelcome")) {
-            m().msg(player, "&cUsage: /f policy vampirewelcome <on|off> - currently "
-                    + (f.vampireWelcome() ? "ON" : "OFF") + ".");
+        boolean vampire = args.length >= 2 && args[1].equalsIgnoreCase("vampirewelcome");
+        boolean werewolf = args.length >= 2 && args[1].equalsIgnoreCase("werewolfwelcome");
+        if (!vampire && !werewolf) {
+            m().msg(player, "&cUsage: /f policy vampirewelcome|werewolfwelcome <on|off> - vampirewelcome currently "
+                    + (f.vampireWelcome() ? "ON" : "OFF") + ", werewolfwelcome currently "
+                    + (f.werewolfWelcome() ? "ON" : "OFF") + ".");
             return;
         }
+        String key = vampire ? "vampirewelcome" : "werewolfwelcome";
+        boolean current = vampire ? f.vampireWelcome() : f.werewolfWelcome();
         if (rank(player, f) != Rank.LEADER) {
             m().msg(player, "&cOnly the leader sets faction policy.");
             return;
         }
         if (args.length < 3 || !(args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("off"))) {
-            m().msg(player, "&cUsage: /f policy vampirewelcome <on|off> - currently "
-                    + (f.vampireWelcome() ? "ON" : "OFF") + ".");
+            m().msg(player, "&cUsage: /f policy " + key + " <on|off> - currently "
+                    + (current ? "ON" : "OFF") + ".");
             return;
         }
         boolean on = args[2].equalsIgnoreCase("on");
-        f.setVampireWelcome(on);
+        if (vampire) {
+            f.setVampireWelcome(on);
+        } else {
+            f.setWerewolfWelcome(on);
+        }
         m().save();
-        m().msg(player, "&dVampire policy: vampires of any race are "
-                + (on ? "WELCOME here (vampirewelcome ON)." : "no longer welcome here (vampirewelcome OFF)."));
+        if (vampire) {
+            m().msg(player, "&dVampire policy: vampires of any race are "
+                    + (on ? "WELCOME here (vampirewelcome ON)." : "no longer welcome here (vampirewelcome OFF)."));
+        } else {
+            m().msg(player, "&dWerewolf policy: werewolves of any race are "
+                    + (on ? "WELCOME here (werewolfwelcome ON)." : "no longer welcome here (werewolfwelcome OFF)."));
+        }
     }
 
     private void rite(Player player) {
@@ -3672,8 +3698,11 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             if ("vampirewelcome".startsWith(args[1].toLowerCase())) {
                 out.add("vampirewelcome");
             }
+            if ("werewolfwelcome".startsWith(args[1].toLowerCase())) {
+                out.add("werewolfwelcome");
+            }
         } else if (args.length == 3 && args[0].equalsIgnoreCase("policy")
-                && args[1].equalsIgnoreCase("vampirewelcome")) {
+                && (args[1].equalsIgnoreCase("vampirewelcome") || args[1].equalsIgnoreCase("werewolfwelcome"))) {
             for (String s : List.of("on", "off")) {
                 if (s.startsWith(args[2].toLowerCase())) {
                     out.add(s);

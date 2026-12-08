@@ -61,6 +61,7 @@ public final class Faction {
     private int compositionDistinctRaces;
     private boolean watchEnabled;
     private boolean vampireWelcome;
+    private boolean werewolfWelcome;
     private long sabotageUntil;
     private long decapitatedUntil;
     private long decapitateImmuneUntil;
@@ -223,6 +224,8 @@ public final class Faction {
     public void setWatchEnabled(boolean v) { this.watchEnabled = v; }
     public boolean vampireWelcome() { return vampireWelcome; }
     public void setVampireWelcome(boolean v) { this.vampireWelcome = v; }
+    public boolean werewolfWelcome() { return werewolfWelcome; }
+    public void setWerewolfWelcome(boolean v) { this.werewolfWelcome = v; }
     public long sabotageUntil() { return sabotageUntil; }
     public void setSabotageUntil(long v) { this.sabotageUntil = v; }
     public long decapitatedUntil() { return decapitatedUntil; }

@@ -492,6 +492,27 @@ public final class FactionManager {
         return counts;
     }
 
+    /**
+     * Homeland synergy strength for a member, resolved from their EFFECTIVE
+     * race (Subrace Unity, generalized v1.6.15): a werewolf-effective member
+     * of a werewolf ethnostate resolves at full strength exactly as a
+     * vampire-effective member of a vampire ethnostate does. This is the
+     * Factions-side half of the homeland seam - Factions supplies effective
+     * race + composition + territory membership; the Races-internal passive
+     * itself (vampire sunlight, werewolf night hunger-drain) is halved
+     * inside ArgutusRaces, which has no API for Factions to modify it.
+     */
+    public double homelandStrength(Faction f, UUID member) {
+        if (f == null || member == null) return 0.0;
+        String race = racesHook.raceIdOf(member);
+        return com.argutus.factions.logic.HomelandSynergy.strengthFor(compositionOf(f), f.compositionRace(), race);
+    }
+
+    /** True when the member resolves as a homeland member of this faction (synergy strength above zero). */
+    public boolean homelandMember(Faction f, UUID member) {
+        return homelandStrength(f, member) > 0.0;
+    }
+
     /** Is this faction a Cursed Theocracy right now (Theocracy + Demon ethnostate + completed rite)? */
     public boolean isCursed(Faction f) {
         return "theocracy".equals(f.governmentId()) && f.cursedActive();

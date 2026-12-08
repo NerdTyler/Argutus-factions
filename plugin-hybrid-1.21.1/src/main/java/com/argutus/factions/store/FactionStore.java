@@ -118,6 +118,7 @@ public final class FactionStore {
             if (!suppressed(unitary, "composition-distinct")) yaml.set(base + "composition-distinct", f.compositionDistinctRaces());
             yaml.set(base + "watch-enabled", f.watchEnabled());
             yaml.set(base + "vampire-welcome", f.vampireWelcome());
+            yaml.set(base + "werewolf-welcome", f.werewolfWelcome());
             yaml.set(base + "sabotage-until", f.sabotageUntil());
             yaml.set(base + "decapitated-until", f.decapitatedUntil());
             yaml.set(base + "decapitate-immune-until", f.decapitateImmuneUntil());
@@ -592,6 +593,7 @@ public final class FactionStore {
                 f.setCompositionDistinctRaces(yaml.getInt(base + "composition-distinct", 0));
                 f.setWatchEnabled(yaml.getBoolean(base + "watch-enabled", false));
                 f.setVampireWelcome(yaml.getBoolean(base + "vampire-welcome", false));
+                f.setWerewolfWelcome(yaml.getBoolean(base + "werewolf-welcome", false));
                 f.setSabotageUntil(yaml.getLong(base + "sabotage-until", 0));
                 f.setDecapitatedUntil(yaml.getLong(base + "decapitated-until", 0));
                 f.setDecapitateImmuneUntil(yaml.getLong(base + "decapitate-immune-until", 0));

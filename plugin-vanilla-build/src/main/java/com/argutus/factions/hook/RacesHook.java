@@ -16,8 +16,12 @@ import java.util.logging.Logger;
  *
  * Subrace Unity (v1.4.1): composition and homeland reads use the EFFECTIVE
  * race - RaceManager#getEffectiveRace(UUID) when that method exists (a
- * Vampire subrace carrier counts as VAMPIRE, everyone else as their base
- * race), falling back to getRace on older races builds. Still read-only:
+ * carried-subrace carrier counts as that subrace - VAMPIRE or, since
+ * v1.6.15, WEREWOLF - everyone else as their base race), falling back to
+ * getRace on older races builds. The read is fully generic: whatever enum
+ * name Races returns is the effective race id, so a WEREWOLF effective
+ * race flows through composition/homeland with no special-casing here.
+ * Still read-only:
  * this hook never writes race state.
  *
  * What this hook canNOT do: ArgutusRaces has no API to modify its internal
@@ -114,13 +118,15 @@ public final class RacesHook {
     /**
      * Effective race id (lowercase enum name, e.g. "demon") or null when
      * unknown/absent. Prefers RaceManager#getEffectiveRace (Subrace Unity:
-     * a Vampire subrace carrier reads as "vampire"); falls back to getRace
+     * a carried-subrace carrier reads as that subrace, "vampire" or
+     * "werewolf"); falls back to getRace
      * when the effective-race method did not resolve, errors, or returns null.
      */
     /**
      * BASE race id only (RaceManager#getRace, never the effective race).
      * Phase 10 R38: Rooted Groves' gate reads the base-race field on
-     * purpose - a Cursed Treant is Vampire to the effective-race reading
+     * purpose - a Cursed Treant is Vampire (or a werewolf carrier Werewolf)
+     * to the effective-race reading
      * and must NOT count there. Null when unknown/absent.
      */
     public String baseRaceIdOf(UUID player) {

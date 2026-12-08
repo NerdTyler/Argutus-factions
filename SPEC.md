@@ -2339,3 +2339,25 @@ Surface + documentation only — no behaviour, rule, gate, price, config key or 
 **Toggle.** `/f territory [on|off]` (in the /f family; help line + tab completion included). Default ON. Persisted per player in `territory-alerts.yml` in the plugin data folder (opt-outs only, saved on change) via `store/TerritoryAlertStore`. Master switch `territory-alerts.enabled` in config (default true; the code carries the default when a live config predates the section — live configs are NOT overwritten by this ship).
 
 **Tests.** New `TerritoryLogicTest` (16: no-change/rename silence, wilderness↔faction, direct A→B crossing order, company claims with/without a landlord, plot↔surrounding-land, cross-faction company hops, precedence suppression, null-as-wilderness) and `TerritoryAlertStoreTest` (5: default on, opt-out persistence across reload, opt back in, per-player independence, corrupt-line tolerance). Full suites: 402/402 on both variants (381 baseline + 21 new).
+
+## Werewolf parity (v1.6.15, Tyler approved 2026-12-08)
+
+ArgutusRaces gains a second carried subrace, WEREWOLF, alongside VAMPIRE
+(same single subrace field, mutually exclusive). Factions parity:
+
+- **Subrace Unity generalized:** EFFECTIVE RACE = carried subrace (VAMPIRE
+  or WEREWOLF) else base race, everywhere Factions computes ethnostate /
+  composition / homeland math. A werewolf ethnostate counts
+  werewolf-effective members exactly as a vampire ethnostate counts
+  vampire-effective ones; vampire behaviour is unchanged.
+- **werewolfWelcome policy:** per-faction boolean exactly parallel to
+  vampireWelcome (same default OFF, `/f policy werewolfwelcome on|off`,
+  leader-only GUI toggle, persisted as `werewolf-welcome`). The two
+  policies are independent.
+- **Homeland synergy:** a werewolf member in a werewolf ethnostate's land
+  gets the werewolf curse drawback (night hunger-drain) halved at full
+  synergy strength (`WEREWOLF_HUNGER_FACTOR = 0.5`), mirroring the vampire
+  sunlight halving (`VAMPIRE_SUNLIGHT_FACTOR = 0.5`). The halving itself is
+  applied inside ArgutusRaces (which owns the passive); Factions supplies
+  effective-race identity, composition status, and territory membership —
+  the same seam the vampire sunlight synergy uses today.

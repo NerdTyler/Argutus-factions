@@ -519,6 +519,9 @@ public final class FactionMenu implements Listener {
         if (f.vampireWelcome()) {
             lines.add("&dPolicy: vampires of any race are welcome here.");
         }
+        if (f.werewolfWelcome()) {
+            lines.add("&dPolicy: werewolves of any race are welcome here.");
+        }
         lines.add("Watch: &f" + (plugin.politics().watchActive(f) ? "on" : "off")
                 + " &7| Recruitment: &f" + (f.open() ? "open" : "invite-only"));
         long now = System.currentTimeMillis();
@@ -1175,6 +1178,12 @@ public final class FactionMenu implements Listener {
                             "Currently: " + (f.vampireWelcome() ? "ON - vampires welcome." : "OFF - no standing welcome."),
                             "Leader only - click to toggle."),
                     "do:vampiretoggle"));
+            inv.setItem(slot++, item(Material.REDSTONE,
+                    "&dWerewolves Welcome: " + (f.werewolfWelcome() ? "&aON" : "&7OFF"),
+                    List.of("Policy: werewolves of any race are welcome here.",
+                            "Currently: " + (f.werewolfWelcome() ? "ON - werewolves welcome." : "OFF - no standing welcome."),
+                            "Leader only - click to toggle."),
+                    "do:werewolftoggle"));
             // v1.6.4 (V1): the heir finally gets a GUI leg - same leader-only
             // handler as /f heir (member target, never yourself).
             inv.setItem(slot++, item(Material.WRITABLE_BOOK, "&eSuccession Heir",
@@ -2275,6 +2284,9 @@ public final class FactionMenu implements Listener {
                 if (f.vampireWelcome()) {
                     lines.add("&dPolicy: vampires of any race are welcome here.");
                 }
+                if (f.werewolfWelcome()) {
+                    lines.add("&dPolicy: werewolves of any race are welcome here.");
+                }
                 if (m().isCursed(f)) {
                     lines.add("&5Your Theocracy is CURSED: Strength at the Cursed Altar, +25% vs living mobs, "
                             + "fire-resistant rebirth - and holy ground burns you.");
@@ -3355,6 +3367,12 @@ public final class FactionMenu implements Listener {
             case "vampiretoggle" -> {
                 if (f != null) {
                     act(player, "policy", "vampirewelcome", f.vampireWelcome() ? "off" : "on");
+                }
+                reopen(player, Panel.GOVERNMENT);
+            }
+            case "werewolftoggle" -> {
+                if (f != null) {
+                    act(player, "policy", "werewolfwelcome", f.werewolfWelcome() ? "off" : "on");
                 }
                 reopen(player, Panel.GOVERNMENT);
             }
