@@ -64,6 +64,9 @@ public final class SharedRecord {
     public final Set<UUID> trustedFactions = new LinkedHashSet<>();
     public final Set<UUID> trustedCompanies = new LinkedHashSet<>();
     public double treasury;
+    /** v1.6.19 route-all-sinks: realm public-works/endowment fund,
+     *  faction-global like the treasury; absent on old records = 0. */
+    public double realmFund;
     /** Relation declared BY this faction toward another faction id. Initiator's entry governs (§3.2). */
     public final Map<UUID, String> relations = new LinkedHashMap<>();
     /** Wars for which THIS record is the authority (pair-key first-sorted id == this id, JC-26). */
@@ -147,6 +150,7 @@ public final class SharedRecord {
         m.put("leader", leader == null ? "" : leader.toString());
         m.put("deputy", deputy == null ? "" : deputy.toString());
         m.put("treasury", Double.toString(treasury));
+        m.put("realm-fund", Double.toString(realmFund));
         m.put("kind", kind);
         m.put("seed-key", seedKey == null ? "" : seedKey);
         m.put("capital-server", capitalServer == null ? "" : capitalServer);
@@ -212,6 +216,7 @@ public final class SharedRecord {
         r.leader = parseUuid(m.get("leader"));
         r.deputy = parseUuid(m.get("deputy"));
         r.treasury = parseDouble(m.get("treasury"), 0.0);
+        r.realmFund = parseDouble(m.get("realm-fund"), 0.0);
         r.kind = m.getOrDefault("kind", "PLAYER");
         r.seedKey = emptyToNull(m.get("seed-key"));
         r.capitalServer = emptyToNull(m.get("capital-server"));

@@ -161,6 +161,34 @@ public final class FaithHook {
     // the faction. Never a hook failure.
     private boolean templeResolved;
     private Method faithManagerM, templesM, templeReligionM, templeFactionM, templeCustodianM, templeLocM;
+    /**
+     * 1.6.19 route-all-sinks probe: a faction (other than
+     * {@code excludeFactionId}) holding a temple of {@code faithId} -
+     * the desecration fee's recipient. Null when Faith is absent, the
+     * faith is blank, or no other faction holds such a temple.
+     */
+    public UUID templeFactionOfFaith(String faithId, UUID excludeFactionId) {
+        if (!available() || faithId == null || faithId.isBlank()) return null;
+        if (!templeResolved) {
+            // Resolve the temple accessors via the location probe's path.
+            templeLocationOf(excludeFactionId);
+        }
+        if (templesM == null) return null;
+        try {
+            Object mgr = faithManagerM.invoke(faithPlugin);
+            Object list = templesM.invoke(mgr);
+            if (!(list instanceof java.util.List<?> temples)) return null;
+            for (Object t : temples) {
+                if (!faithId.equals(String.valueOf(templeReligionM.invoke(t)))) continue;
+                Object holder = templeFactionM.invoke(t);
+                if (holder instanceof UUID id && !id.equals(excludeFactionId)) return id;
+                Object custodian = templeCustodianM.invoke(t);
+                if (custodian instanceof UUID id && !id.equals(excludeFactionId)) return id;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        return null;
+    }
+
     public String templeLocationOf(UUID factionId) {
         if (!available() || factionId == null) return null;
         String faithId = stateFaithOf(factionId);

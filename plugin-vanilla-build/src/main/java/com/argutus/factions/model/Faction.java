@@ -35,6 +35,15 @@ public final class Faction {
     private final Set<String> claims = new LinkedHashSet<>();
     private final Map<String, Long> claimTimes = new LinkedHashMap<>();
     private final TreasuryLedger treasury = new TreasuryLedger();
+    /** v1.6.19 ROUTE ALL SINKS (Tyler 2026-12-11): the realm
+     *  public-works / endowment fund. Charges whose meant recipient is
+     *  the realm itself (land upkeep, claim cost, Watch wages,
+     *  government/doctrine/tradition/title changes, feudal levy
+     *  surcharge, desecration with no opposing temple faction) land
+     *  here instead of vanishing. Separate from the spendable
+     *  treasury, so every cost stays real; swept to the leader on
+     *  disband. Additive: absent on old saves/records = 0. */
+    private double realmFund;
     private double taxRate;
     private boolean open;
     private long createdAt;
@@ -156,6 +165,9 @@ public final class Faction {
     public Set<String> claims() { return claims; }
     public Map<String, Long> claimTimes() { return claimTimes; }
     public TreasuryLedger treasury() { return treasury; }
+    public double realmFund() { return realmFund; }
+    public void setRealmFund(double v) { this.realmFund = Math.max(0, v); }
+    public void creditRealmFund(double amount) { if (amount > 0) realmFund += amount; }
     public double taxRate() { return taxRate; }
     public void setTaxRate(double taxRate) { this.taxRate = taxRate; }
     public boolean open() { return open; }

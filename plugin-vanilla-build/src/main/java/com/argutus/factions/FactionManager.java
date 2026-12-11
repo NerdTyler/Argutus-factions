@@ -966,9 +966,9 @@ public final class FactionManager {
             plugin.getLogger().warning("[unitary] " + gate);
             return;
         }
-        // No burned money: treasury, fief funds and live coup bonds
-        // are paid out to the leader before the record is removed.
-        double sweep = f.treasury().balance();
+        // No burned money: treasury, realm fund, fief funds and live
+        // coup bonds are paid out to the leader before removal.
+        double sweep = f.treasury().balance() + Math.max(0, f.realmFund());
         for (double v : f.fiefFunds().values()) sweep += Math.max(0, v);
         for (var c : coups) if (c.factionId().equals(f.id())) sweep += c.bond();
         if (sweep > 0 && f.leader() != null) deposit(f.leader(), sweep);
@@ -1063,9 +1063,13 @@ public final class FactionManager {
                 }
                 f.treasury().withdraw(cost);
                 noteInterimSpend(f, cost);
-                msg(player, "Claimed for " + money(cost) + " from the faction treasury.");
+                // 1.6.19 route all sinks: the claim price endows the
+                // realm public-works fund (the land's meant recipient).
+                f.creditRealmFund(cost);
+                msg(player, "Claimed for " + money(cost) + " from the faction treasury (to the realm public-works fund).");
             } else if (balance(player.getUniqueId()) >= cost && withdraw(player.getUniqueId(), cost)) {
-                msg(player, "Claimed for " + money(cost) + " from YOUR balance (treasury was short).");
+                f.creditRealmFund(cost);
+                msg(player, "Claimed for " + money(cost) + " from YOUR balance (treasury was short; to the realm public-works fund).");
             } else {
                 return "Neither the treasury nor you can afford the " + money(cost) + " claim cost.";
             }
@@ -1432,6 +1436,10 @@ public final class FactionManager {
                         announce(f, "&cThe WAR vote passed but the treasury cannot pay the "
                                 + money(total) + " religious-war cost - declaration aborted.");
                     } else {
+                        // 1.6.19: declaration + Call costs land in the
+                        // opposing (victim) faction's treasury.
+                        target.treasury().deposit(total);
+                        announce(f, "Religious-war cost " + money(total) + " paid to " + target.name() + " treasury.");
                         java.util.Set<String> types = dual
                                 ? java.util.Set.of("RELIGIOUS", "TERRITORIAL") : java.util.Set.of("RELIGIOUS");
                         declareWar(f, target, null, types, faithId, true);
@@ -1572,6 +1580,11 @@ public final class FactionManager {
             if (!freeWindow && !f.treasury().withdraw(cost)) {
                 return "The treasury cannot afford the " + money(cost) + " government change.";
             }
+            if (!freeWindow) {
+                // 1.6.19: the change fee endows the realm fund.
+                f.creditRealmFund(cost);
+                announce(f, "Government-change fee " + money(cost) + " paid into the realm public-works fund.");
+            }
             if (freeWindow) {
                 f.setFreeGovChangeUntil(0);
             }
@@ -1663,6 +1676,9 @@ public final class FactionManager {
         if (!"feudal".equals(f.governmentId()) || f.claimLords().isEmpty()) {
             if (f.treasury().canAfford(upkeep)) {
                 f.treasury().withdraw(upkeep);
+                // 1.6.19: upkeep pays the realm's works/garrison -
+                // credited to the public-works fund, never vanishes.
+                f.creditRealmFund(upkeep);
                 return true;
             }
             return false;
@@ -1688,10 +1704,15 @@ public final class FactionManager {
             // The crown covers fief shortfalls when it can (and eats the debt when it can't).
             if (f.treasury().canAfford(unpaid)) {
                 f.treasury().withdraw(unpaid);
-                return true;
+            } else {
+                // Partial fief payments already left the fief funds;
+                // they still land in the realm fund (never burned)
+                // even though the bill as a whole went unpaid.
+                f.creditRealmFund(Math.max(0, upkeep - unpaid));
+                return false;
             }
-            return false;
         }
+        f.creditRealmFund(upkeep); // 1.6.19: fief/royal shares endow the realm fund
         return true;
     }
 
@@ -1767,6 +1788,9 @@ public final class FactionManager {
             if (upkeep > 0) {
                 if (unitaryPaid != null ? unitaryPaid : payUpkeep(f, upkeep)) {
                     f.setUpkeepDebtSince(0);
+                    // 1.6.19: name the recipient (realm public-works
+                    // fund; the unitary beat credits it in-record).
+                    announce(f, "Land upkeep " + money(upkeep) + " paid into the realm public-works fund.");
                 } else {
                     long grace = graceHours(f);
                     if (f.upkeepDebtSince() == 0) {
@@ -1808,7 +1832,11 @@ public final class FactionManager {
                 if (now < f.sabotageUntil()) {
                     // Watch is blinded by sabotage - no charge, no protection.
                 } else if (f.treasury().withdraw(plugin.getConfig().getDouble("espionage.watch-daily-cost", 25))) {
-                    // paid silently
+                    // 1.6.19: Watch wages land in the realm fund (the
+                    // watch/garrison wage fund), announced, never burned.
+                    double watchCost = plugin.getConfig().getDouble("espionage.watch-daily-cost", 25);
+                    f.creditRealmFund(watchCost);
+                    announce(f, "Watch wages " + money(watchCost) + " paid into the realm public-works fund.");
                 } else {
                     f.setWatchEnabled(false);
                     announce(f, "&cThe Watch has been stood down - the treasury cannot pay its "
@@ -2340,6 +2368,8 @@ public final class FactionManager {
         if (cur == null) return "Slot " + slot + " holds no tradition.";
         double cost = plugin.getConfig().getDouble("traditions.replace-cost", 500);
         if (!f.treasury().withdraw(cost)) return "The treasury cannot pay the " + money(cost) + " replacement cost.";
+        f.creditRealmFund(cost); // 1.6.19: replacement fee endows the realm fund
+        announce(f, "Tradition replacement fee " + money(cost) + " paid into the realm public-works fund.");
         long now = System.currentTimeMillis();
         long heldDays = Math.max(0, (now - cur.acquiredAt()) / 86_400_000L);
         boolean repudiation = com.argutus.factions.logic.TraditionMath.isRepudiation(

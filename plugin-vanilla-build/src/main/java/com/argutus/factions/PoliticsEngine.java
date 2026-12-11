@@ -467,6 +467,11 @@ public final class PoliticsEngine {
         if (!mine.treasury().withdraw(cost)) {
             return "The treasury cannot afford " + FactionManager.money(cost) + " for " + action.display() + ".";
         }
+        // 1.6.19 route all sinks: the mission cost is paid into the
+        // target faction's treasury (its agents/brokers collect it),
+        // never burned. Named to the payer only - no leak to the target.
+        target.treasury().deposit(cost);
+        manager.msg(actor, "&7Mission cost " + FactionManager.money(cost) + " paid to " + target.name() + " treasury.");
         mine.spyCooldowns().put(cooldownKey, now + days(1));
 
         double baseChance = cfg().getDouble("espionage.chance-" + action.id(), action.baseChance());
@@ -1106,12 +1111,28 @@ public final class PoliticsEngine {
         if (!f.treasury().withdraw(cost)) {
             return "The Rite costs " + FactionManager.money(cost) + " from the treasury.";
         }
+        // 1.6.19: the 666 is paid to the desecrated faith's temple
+        // faction (another faction holding a temple of the state
+        // faith being flipped); with none, it endows the realm fund
+        // as the temple endowment. Never burned.
+        String desecrationRecipient;
+        java.util.UUID templeFactionId = manager.faithHook().templeFactionOfFaith(
+                manager.faithHook().stateFaithOf(f.id()), f.id());
+        Faction templeFaction = templeFactionId == null ? null : manager.byId(templeFactionId);
+        if (templeFaction != null && !templeFaction.id().equals(f.id())) {
+            templeFaction.treasury().deposit(cost);
+            desecrationRecipient = templeFaction.name() + " treasury (temple faction of the desecrated faith)";
+        } else {
+            f.creditRealmFund(cost);
+            desecrationRecipient = "the realm public-works fund (temple endowment)";
+        }
         String key = FactionManager.chunkKey(player.getWorld().getName(),
                 player.getLocation().getBlockX() >> 4, player.getLocation().getBlockZ() >> 4);
         f.setCursedAltarClaim(key);
         f.setRiteUntil(System.currentTimeMillis() + days(theocracy.riteDays()));
         manager.announce(f, "&5The Desecration Rite has begun in chunk " + key + ". Seven days of darkness - "
-                + "no altar buffs - and the church flips... if you are still a Demon ethnostate when it completes.");
+                + "no altar buffs - and the church flips... if you are still a Demon ethnostate when it completes. "
+                + "(" + FactionManager.money(cost) + " paid to " + desecrationRecipient + ".)");
         manager.save();
         return null;
     }
@@ -1250,6 +1271,8 @@ public final class PoliticsEngine {
         if (!mine.treasury().withdraw(cost)) {
             return "The treasury cannot afford the " + FactionManager.money(cost) + " overclaim.";
         }
+        // 1.6.19: the overclaim price is paid to the victim faction.
+        owner.treasury().deposit(cost);
         mine.setOverclaimCooldownUntil(System.currentTimeMillis()
                 + cfg().getLong("raiding.overclaim-cooldown-hours", 24) * 60L * 60 * 1000);
         manager.transferClaim(owner, mine, key);
@@ -1260,8 +1283,10 @@ public final class PoliticsEngine {
                     .recordChunkTaken(mine.id(), owner.id());
         }
         manager.noteWarAction(mine, owner);
-        manager.announce(mine, "&cOverclaimed " + key + " from " + owner.name() + "!");
-        manager.announce(owner, "&4" + mine.name() + " overclaimed your chunk " + key + "!");
+        manager.announce(mine, "&cOverclaimed " + key + " from " + owner.name() + "! ("
+                + FactionManager.money(cost) + " paid to " + owner.name() + " treasury.)");
+        manager.announce(owner, "&4" + mine.name() + " overclaimed your chunk " + key + "! ("
+                + FactionManager.money(cost) + " paid into your treasury.)");
         manager.save();
         return null;
     }

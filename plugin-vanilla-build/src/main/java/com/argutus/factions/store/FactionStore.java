@@ -51,7 +51,7 @@ public final class FactionStore {
         // composition, and military posture — not only the first build's five
         // categories. Nothing in those categories persists locally while
         // unitary is on; the shared record is their single home.
-        return key.equals("treasury") || key.equals("government")
+        return key.equals("treasury") || key.equals("realm-fund") || key.equals("government")
                 || key.equals("name") || key.equals("description") || key.equals("title")
                 || key.equals("leader") || key.equals("deputy") || key.equals("tax-rate")
                 || key.equals("doctrine") || key.equals("doctrine-cooldown-until")
@@ -87,6 +87,7 @@ public final class FactionStore {
             if (!suppressed(unitary, "title")) yaml.set(base + "title", f.title());
             if (!suppressed(unitary, "leader")) yaml.set(base + "leader", f.leader().toString());
             if (!suppressed(unitary, "treasury")) yaml.set(base + "treasury", f.treasury().balance());
+            if (!suppressed(unitary, "realm-fund")) yaml.set(base + "realm-fund", f.realmFund());
             if (!suppressed(unitary, "tax-rate")) yaml.set(base + "tax-rate", f.taxRate());
             yaml.set(base + "open", f.open());
             yaml.set(base + "created-at", f.createdAt());
@@ -569,6 +570,7 @@ public final class FactionStore {
                         yaml.getLong(base + "created-at", System.currentTimeMillis()));
                 f.setDescription(yaml.getString(base + "description", ""));
                 f.treasury().setBalance(yaml.getDouble(base + "treasury", 0.0));
+                f.setRealmFund(yaml.getDouble(base + "realm-fund", 0.0)); // 1.6.19, absent = 0
                 f.setTaxRate(yaml.getDouble(base + "tax-rate", 0.15));
                 f.setOpen(yaml.getBoolean(base + "open", false));
                 f.setGovChangeCooldownUntil(yaml.getLong(base + "gov-cooldown-until", 0));

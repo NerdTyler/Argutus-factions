@@ -415,7 +415,8 @@ public final class FactionMenu implements Listener {
                 List.of("No land security: anyone can raid your base.",
                         "Higher market fees, no organised-labour bonus.",
                         "Respawn at world spawn costs " + FactionManager.money(
-                                plugin.getConfig().getDouble("respawn.factionless-fee", 50)) + ".",
+                                plugin.getConfig().getDouble("respawn.factionless-fee", 50))
+                                + " (to the host/nearest faction treasury).",
                         "Join a faction, or found your own."), null));
         inv.setItem(11, item(Material.EMERALD, "&aFound a Faction",
                 List.of("Pick a name, then choose your government."), "do:create"));
@@ -447,8 +448,9 @@ public final class FactionMenu implements Listener {
                 + " &7| Claims: &f" + f.claimCount() + "/" + m().claimLimit(f));
         lines.add("Treasury: &f" + FactionManager.money(f.treasury().balance())
                 + " &7| Tax: &f" + Math.round(m().effectiveRate(f) * 100) + "%/week");
-        lines.add("Upkeep: &f" + FactionManager.money(m().upkeepFor(f)) + "/day"
+        lines.add("Upkeep: &f" + FactionManager.money(m().upkeepFor(f)) + "/day (to the realm fund)"
                 + " &7| Doctrine: &f" + com.argutus.factions.model.Doctrine.fromId(f.doctrineId()).display());
+        lines.add("Realm public-works fund: &f" + FactionManager.money(f.realmFund()));
         lines.add("Composition: &f" + m().compositionOf(f).display()
                 + (f.compositionRace() != null ? " (" + f.compositionRace() + " "
                 + Math.round(f.compositionShare() * 100) + "%)" : ""));
@@ -1296,11 +1298,11 @@ public final class FactionMenu implements Listener {
         int slot = 19;
         inv.setItem(slot++, item(Material.BOOK, "&eChange Government",
                 List.of("Costs " + FactionManager.money(plugin.getConfig().getDouble("government-change.cost", 500))
-                        + " from the treasury, 7-day cooldown,",
+                        + " from the treasury (to the realm public-works fund), 7-day cooldown,",
                         "24h transition with no buffs."), "panel:GOV_LIST"));
         inv.setItem(slot++, item(Material.NAME_TAG, "&eChange Title",
                 List.of("Costs " + FactionManager.money(plugin.getConfig().getDouble("government-change.title-change-cost", 100))
-                        + ", shares the government cooldown."), "panel:TITLES"));
+                        + " (to the realm public-works fund), shares the government cooldown."), "panel:TITLES"));
         inv.setItem(slot++, item(Material.ENCHANTED_BOOK, "&eDoctrine",
                 List.of("Current: " + com.argutus.factions.model.Doctrine.fromId(f.doctrineId()).display()), "panel:DOCTRINES"));
         inv.setItem(slot++, item(Material.PLAYER_HEAD, "&eComposition",
@@ -1925,7 +1927,7 @@ public final class FactionMenu implements Listener {
         if (GuiAccess.canRunWatch(myRank)) {
             inv.setItem(slot++, item(Material.SPYGLASS, watchOn ? "&aWatch: FUNDED" : "&7Watch: stood down",
                     List.of("Costs " + FactionManager.money(plugin.getConfig().getDouble("espionage.watch-daily-cost", 25))
-                                    + "/day, +" + plugin.getConfig().getInt("espionage.watch-defence", 20) + " espionage defence.",
+                                    + "/day (wages to the realm public-works fund), +" + plugin.getConfig().getInt("espionage.watch-defence", 20) + " espionage defence.",
                             "Active now: " + (plugin.politics().watchActive(f) ? "yes" : "no") + ". Officers+ toggle."),
                     "do:watchtoggle"));
         }
@@ -2887,7 +2889,7 @@ public final class FactionMenu implements Listener {
             var doctrine = com.argutus.factions.model.Doctrine.fromId(doctrineId);
             askConfirm(player, "Change doctrine to " + doctrine.display(),
                     List.of("Costs " + FactionManager.money(plugin.getConfig().getDouble("doctrines.change-cost", 250))
-                            + " from the treasury, 7-day cooldown."),
+                            + " from the treasury (to the realm public-works fund), 7-day cooldown."),
                     () -> {
                         act(player, "doctrine", doctrineId);
                         reopen(player, Panel.GOVERNMENT);
@@ -3090,7 +3092,7 @@ public final class FactionMenu implements Listener {
                     plugin.getConfig().getLong("traditions.identity-crisis-held-days", 90));
             askConfirm(player, "Replace tradition in slot " + slotIdx,
                     List.of("Costs " + FactionManager.money(plugin.getConfig().getDouble("traditions.replace-cost", 500))
-                                    + " from the treasury; 30-day slot cooldown.",
+                                    + " from the treasury (to the realm public-works fund); 30-day slot cooldown.",
                             repudiation ? "&5REPUDIATION: this files a crisis input AND a Crown TRADITION_REPUDIATED legitimacy event (R37)."
                                     : "An ordinary swap - Factions-internal only."),
                     () -> { act(player, "tradition", "replace", slotIdx, newId); reopen(player, Panel.TRADITIONS); },

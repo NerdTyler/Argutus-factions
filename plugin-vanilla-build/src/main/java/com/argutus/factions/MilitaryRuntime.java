@@ -265,7 +265,7 @@ public final class MilitaryRuntime {
             if ("feudal".equals(f.governmentId())) {
                 int quota = i("feudal-levy-per-claims", 5) <= 0 ? 0 : (int) Math.ceil((double) f.claimCount() / i("feudal-levy-per-claims", 5));
                 int missing = Math.max(0, quota - f.military().activeSoldiers());
-                if (missing > 0) { double surcharge = missing * d("feudal-unmet-levy-surcharge", 25); if (f.treasury().withdraw(surcharge)) m.announce(f, "&eFeudal levy short by " + missing + " - surcharge " + FactionManager.money(surcharge) + " paid."); }
+                if (missing > 0) { double surcharge = missing * d("feudal-unmet-levy-surcharge", 25); if (f.treasury().withdraw(surcharge)) { f.creditRealmFund(surcharge); m.announce(f, "&eFeudal levy short by " + missing + " - surcharge " + FactionManager.money(surcharge) + " paid into the realm public-works fund (the crown's works endowment)."); } }
             }
             refreshPrestige(f);
         }

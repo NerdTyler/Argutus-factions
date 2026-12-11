@@ -64,6 +64,10 @@ public final class DailyBeats {
                 }
                 if (rec.treasury >= upkeep) {
                     rec.treasury -= upkeep;
+                    // 1.6.19 route all sinks: upkeep endows the realm
+                    // public-works fund in the SAME mutation - the
+                    // charge lands somewhere named, never vanishes.
+                    rec.realmFund += upkeep;
                     rec.beatResults.put("upkeep", stamp + ":PAID");
                     out[0] = UpkeepOutcome.PAID;
                 } else {

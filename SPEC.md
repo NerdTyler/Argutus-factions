@@ -2464,3 +2464,37 @@ departing lord's fief fund sweeps to the royal treasury. Land
 upkeep/claim cost, government/doctrine/tradition/title changes,
 crowning, religious-war and espionage costs remain flagged sinks
 pending Tyler's ruling (wave BUILD-NOTES).
+
+## Route all sinks (1.6.19, 2026-12-11)
+
+Tyler's ruling 14:29 EST: route ALL remaining sinks to their meant
+recipients (superseding the flagged list in the 1.6.18 section).
+Debit == credit exactly, every charge announces its recipient, no
+amounts retuned. Additive records: old saves/records load clean.
+
+- **Realm public-works fund (additive):** each faction carries a
+  `realm-fund`, separate from the spendable treasury so costs stay
+  real. It is the meant recipient for realm-internal charges:
+  land upkeep (local payUpkeep and the unitary DailyBeats beat,
+  credited in the same in-record mutation), claim cost, Watch
+  wages, government-change 500, doctrine 250, tradition-replace
+  500, title 100, and the feudal unmet-levy surcharge (the royal
+  treasury is the payer, so the surcharge endows the crown's works
+  fund rather than negating itself). Delta-merged cross-server
+  like the treasury, summed on faction merge, swept to the leader
+  on disband, shown in /f info and the GUI overview.
+- **Crowning 1000:** paid by the claimant into the royal treasury.
+- **Factionless respawn 50:** to the host jurisdiction (claim owner
+  at the respawn point), else the nearest faction home in the
+  world; with no faction at all there is no charge (failed credit
+  = no debit), never burned.
+- **Religious war declare/join + desecration 666:** declare
+  (250+250) and join (100) costs land in the opposing/victim
+  faction's treasury (instant, vote-passed, and join paths).
+  Desecration pays the desecrated faith's temple faction (another
+  faction holding a temple of the state faith, via the FaithHook
+  probe); with none, it endows the realm fund as temple endowment.
+- **Espionage 100-500+:** mission cost lands in the target
+  faction's treasury, named to the payer only.
+- **Overclaim 100/chunk:** paid to the victim faction's treasury,
+  announced to both sides.

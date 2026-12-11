@@ -545,26 +545,58 @@ public final class MechanicsListener implements Listener {
             }
         }
         if (f == null) {
-            chargeFee(manager, player, plugin.getConfig().getDouble("respawn.factionless-fee", 50), null);
+            // 1.6.19: the factionless fee goes to the host jurisdiction
+            // (claim owner at the respawn point), else the nearest
+            // faction home in the world; no faction at all = no charge.
+            chargeFee(manager, player, plugin.getConfig().getDouble("respawn.factionless-fee", 50),
+                    hostJurisdiction(manager, event.getRespawnLocation()));
         }
+    }
+
+    /** Host jurisdiction for a factionless respawn: claim owner at the
+     *  point, else nearest faction home in the same world, else null. */
+    private com.argutus.factions.model.Faction hostJurisdiction(FactionManager manager,
+                                                                org.bukkit.Location loc) {
+        if (loc == null || loc.getWorld() == null) {
+            return null;
+        }
+        com.argutus.factions.model.Faction owner = manager.claimOwnerAt(loc);
+        if (owner != null) {
+            return owner;
+        }
+        com.argutus.factions.model.Faction nearest = null;
+        double best = Double.MAX_VALUE;
+        for (com.argutus.factions.model.Faction candidate : manager.factions().values()) {
+            if (!candidate.hasHome() || !loc.getWorld().getName().equals(candidate.homeWorld())) {
+                continue;
+            }
+            double dx = candidate.homeX() - loc.getX();
+            double dz = candidate.homeZ() - loc.getZ();
+            double dist = dx * dx + dz * dz;
+            if (dist < best) {
+                best = dist;
+                nearest = candidate;
+            }
+        }
+        return nearest;
     }
 
     private void chargeFee(FactionManager manager, Player player, double fee,
                            com.argutus.factions.model.Faction home) {
-        if (fee <= 0) {
+        if (fee <= 0 || home == null) {
+            // 1.6.19: no recipient jurisdiction = no charge (a failed
+            // credit refunds by never debiting), never burned.
             return;
         }
         double charge = Math.min(fee, manager.balance(player.getUniqueId()));
         if (charge > 0 && manager.withdraw(player.getUniqueId(), charge)) {
-            // No burned money (Tyler 2026-12-11): the home-respawn fee
-            // lands in the faction treasury. Factionless fee has no
-            // recipient and remains a flagged design sink.
-            if (home != null) {
-                home.treasury().deposit(charge);
-                manager.save();
-            }
+            // No burned money (Tyler 2026-12-11): home-respawn fee to
+            // the own treasury; factionless fee to the host/nearest
+            // jurisdiction treasury (1.6.19).
+            home.treasury().deposit(charge);
+            manager.save();
             manager.msg(player, "&7Respawn fee: " + FactionManager.money(charge)
-                    + (home != null ? " (to " + home.name() + " treasury)" : "") + ".");
+                    + " (to " + home.name() + " treasury).");
         }
     }
 }

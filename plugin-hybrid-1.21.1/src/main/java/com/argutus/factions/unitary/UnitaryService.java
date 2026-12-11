@@ -242,6 +242,7 @@ public final class UnitaryService {
         r.leader = f.leader();
         r.deputy = f.deputy();
         r.treasury = f.treasury().balance();
+        r.realmFund = f.realmFund();
         r.createdAt = f.createdAt();
         r.transitionUntil = f.transitionUntil();
         r.govCooldownUntil = f.govChangeCooldownUntil();
@@ -345,6 +346,7 @@ public final class UnitaryService {
         if (r.leader != null) f.setLeader(r.leader);
         f.setDeputy(r.deputy);
         f.treasury().setBalance(r.treasury);
+        f.setRealmFund(r.realmFund);
         f.setTransitionUntil(r.transitionUntil);
         f.setGovChangeCooldownUntil(r.govCooldownUntil);
         f.setDoctrineCooldownUntil(r.doctrineCooldownUntil);
@@ -440,6 +442,12 @@ public final class UnitaryService {
             cur.treasury += (local.treasury - base.treasury);
         } else {
             cur.treasury = local.treasury;
+        }
+        // Realm fund (1.6.19): same DELTA merge as the treasury.
+        if (base != null) {
+            cur.realmFund += (local.realmFund - base.realmFund);
+        } else {
+            cur.realmFund = local.realmFund;
         }
         // Scalars: write only what this server changed since its baseline.
         if (base == null || !eq(local.name, base.name)) cur.name = local.name;

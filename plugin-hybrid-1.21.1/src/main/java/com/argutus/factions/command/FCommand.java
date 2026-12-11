@@ -370,7 +370,8 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 + " &7| Claims: &f" + f.claimCount() + "/" + m().claimLimit(f)));
         player.sendMessage(FactionManager.color("&7Treasury: &f" + FactionManager.money(f.treasury().balance())
                 + " &7| Tax: &f" + Math.round(m().effectiveRate(f) * 100) + "%/week"
-                + " &7| Upkeep: &f" + FactionManager.money(m().upkeepFor(f)) + "/day"));
+                + " &7| Upkeep: &f" + FactionManager.money(m().upkeepFor(f)) + "/day (to the realm fund)"
+                + " &7| Realm fund: &f" + FactionManager.money(f.realmFund())));
         player.sendMessage(FactionManager.color("&7Doctrine: &f"
                 + com.argutus.factions.model.Doctrine.fromId(f.doctrineId()).display()
                 + " &7| Composition: &f" + m().compositionOf(f).display()
@@ -2273,10 +2274,12 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             m().msg(player, "&cTreasury cannot afford the " + FactionManager.money(cost) + " title change.");
             return;
         }
+        f.creditRealmFund(cost); // 1.6.19: title fee endows the realm fund
         f.setTitle(match);
         f.setGovChangeCooldownUntil(now + plugin.getConfig().getLong("government-change.cooldown-days", 7) * 24L * 60 * 60 * 1000);
         m().save();
-        m().announce(f, "&eThe faction is now styled a " + match + ".");
+        m().announce(f, "&eThe faction is now styled a " + match + ". (Fee " + FactionManager.money(cost)
+                + " to the realm public-works fund.)");
     }
 
     private void chat(Player player, String[] args) {
@@ -2512,6 +2515,10 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 m().msg(player, "&cThe treasury cannot afford the " + FactionManager.money(total) + " religious-war declaration.");
                 return;
             }
+            // 1.6.19: declaration + Call costs land in the opposing
+            // (victim) faction's treasury, never burned.
+            target.treasury().deposit(total);
+            m().announce(f, "Religious-war cost " + FactionManager.money(total) + " paid to " + target.name() + " treasury.");
             java.util.Set<String> types = dual
                     ? java.util.Set.of("RELIGIOUS", "TERRITORIAL") : java.util.Set.of("RELIGIOUS");
             // v1: every religious declaration opens a Call to the Faithful (free for Theocracies, paid by others above).
@@ -2562,6 +2569,9 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             return;
         }
         if (!f.treasury().withdraw(cost)) { m().msg(player, "&cThe treasury cannot afford the " + FactionManager.money(cost) + " war-joining cost."); return; }
+        // 1.6.19: the joining cost lands in the opposing faction's treasury.
+        target.treasury().deposit(cost);
+        m().msg(player, "War-joining cost " + FactionManager.money(cost) + " paid to " + target.name() + " treasury.");
         m().declareWar(f, target, player.getName(), java.util.Set.of("RELIGIOUS"), war.faithId, false);
         m().announce(belligerent, "&e" + f.name() + " answered the Call to the Faithful against " + target.name() + "!");
     }
@@ -2868,8 +2878,11 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             m().msg(player, "&cYou cannot afford the " + FactionManager.money(cost) + " crowning.");
             return;
         }
+        // 1.6.19: the crowning price is paid into the royal treasury.
+        f.treasury().deposit(cost);
         m().setLeader(f, player.getUniqueId());
-        m().announce(f, "&e" + player.getName() + " has taken the crown. The Regency is over.");
+        m().announce(f, "&e" + player.getName() + " has taken the crown. The Regency is over. ("
+                + FactionManager.money(cost) + " paid into the royal treasury.)");
     }
 
     // ================= Phase 2/3/4 commands =================
@@ -2937,10 +2950,12 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             m().msg(player, "&cTreasury cannot afford the " + FactionManager.money(cost) + " doctrine change.");
             return;
         }
+        f.creditRealmFund(cost); // 1.6.19: doctrine fee endows the realm fund
         f.setDoctrineId(wanted.id());
         f.setDoctrineCooldownUntil(now + plugin.getConfig().getLong("doctrines.change-cooldown-days", 7) * 24L * 60 * 60 * 1000);
         m().save();
-        m().announce(f, "&eDoctrine set to " + wanted.display() + ".");
+        m().announce(f, "&eDoctrine set to " + wanted.display() + ". (Fee " + FactionManager.money(cost)
+                + " to the realm public-works fund.)");
     }
 
     private void coup(Player player, String[] args) {
@@ -3090,7 +3105,7 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
         boolean on = args[1].equalsIgnoreCase("on");
         f.setWatchEnabled(on);
         m().save();
-        m().announce(f, "The Watch is " + (on ? "FUNDED (25/day from the treasury)." : "stood down."));
+        m().announce(f, "The Watch is " + (on ? "FUNDED (25/day from the treasury, wages to the realm public-works fund)." : "stood down."));
     }
 
     private void composition(Player player) {

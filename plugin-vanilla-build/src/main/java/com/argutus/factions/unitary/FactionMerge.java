@@ -73,6 +73,10 @@ public final class FactionMerge {
         double before = survivor.treasury, otherTreasury = other.treasury;
         survivor.treasury = before + otherTreasury; // JC-2: SUM, no tax/cap/skim
         report.add("Treasury: " + fmt(before) + " + " + fmt(otherTreasury) + " = " + fmt(survivor.treasury) + " (summed, JC-2)");
+        // Realm fund (1.6.19): summed like the treasury, never dropped.
+        double realmBefore = survivor.realmFund;
+        survivor.realmFund = realmBefore + other.realmFund;
+        report.add("Realm fund: " + fmt(realmBefore) + " + " + fmt(other.realmFund) + " = " + fmt(survivor.realmFund) + " (summed)");
 
         // Roster union (JC-3): higher rank survives, earlier joined-at survives, contributions sum.
         int conflicts = 0;
