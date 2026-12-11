@@ -86,6 +86,14 @@ public final class Faction {
     private long civilWarImmuneUntil;
     private long peaceSince;
     private final Set<UUID> taxedThisCycle = new LinkedHashSet<>();
+    /** v1.6.16 TRUST: outsiders this faction trusts with build/open access to its claims.
+     *  NOT members: no rank, treasury, claim or PvP consequence (see logic.TrustAccess). */
+    private final Set<UUID> trustedPlayers = new LinkedHashSet<>();
+    /** v1.6.17 GROUP TRUST: whole factions / companies this faction trusts -
+     *  their members/employees get the trusted-player access, suspended while
+     *  the visitor's faction is at enemy/war with this one (war overrides). */
+    private final Set<UUID> trustedFactions = new LinkedHashSet<>();
+    private final Set<UUID> trustedCompanies = new LinkedHashSet<>();
     private long freeGovChangeUntil;
     private long overclaimCooldownUntil;
     /** Espionage cooldowns: "actionId:targetFactionId" -> ready-at millis. */
@@ -260,6 +268,15 @@ public final class Faction {
     public long peaceSince() { return peaceSince; }
     public void setPeaceSince(long v) { this.peaceSince = v; }
     public Set<UUID> taxedThisCycle() { return taxedThisCycle; }
+    public Set<UUID> trustedPlayers() { return trustedPlayers; }
+    /** v1.6.17: trusted faction ids (group trust - see logic.TrustAccess). */
+    public Set<UUID> trustedFactions() { return trustedFactions; }
+    /** v1.6.17: trusted company ids (group trust - see logic.TrustAccess). */
+    public Set<UUID> trustedCompanies() { return trustedCompanies; }
+    /** v1.6.16: claim-access trust check (logic.TrustAccess is the rule's home). */
+    public boolean trusts(UUID player) {
+        return com.argutus.factions.logic.TrustAccess.isTrusted(trustedPlayers, player);
+    }
     public long freeGovChangeUntil() { return freeGovChangeUntil; }
     public void setFreeGovChangeUntil(long v) { this.freeGovChangeUntil = v; }
     public long overclaimCooldownUntil() { return overclaimCooldownUntil; }

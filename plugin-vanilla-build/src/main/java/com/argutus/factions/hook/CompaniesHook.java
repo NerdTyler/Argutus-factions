@@ -189,6 +189,100 @@ public final class CompaniesHook {
         }
     }
 
+    // ---------- group-trust reads (1.6.17) ----------
+    // CompanyManager.nameMatches(String) / byId(UUID) / companies() and
+    // Company.isMember(UUID) (CEO + board + employees). Same lazy,
+    // success-only resolution as the territory reads above; every read
+    // fails closed (empty / false) when Companies is absent.
+
+    /** Snapshot of a company identity for group trust. */
+    public record CompanyInfo(UUID id, String name) {}
+
+    private Method nameMatchesM, byIdM, companiesM, coIsMemberM;
+    private boolean trustReadReady;
+
+    private boolean resolveTrustRead() {
+        if (trustReadReady) return true;
+        if (!resolveCompanyRead()) return false;
+        try {
+            Class<?> mgr = manager.getClass();
+            nameMatchesM = mgr.getMethod("nameMatches", String.class);
+            byIdM = mgr.getMethod("byId", UUID.class);
+            companiesM = mgr.getMethod("companies");
+            Class<?> companyClass = Class.forName("com.argutus.companies.model.Company");
+            coIsMemberM = companyClass.getMethod("isMember", UUID.class);
+            trustReadReady = true;
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private CompanyInfo infoOf(Object co) {
+        if (co == null) return null;
+        try {
+            return new CompanyInfo((UUID) coIdM.invoke(co), (String) coNameM.invoke(co));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Every company a typed name could mean (Companies' own ambiguity-aware match). */
+    public List<CompanyInfo> companiesNamed(String name) {
+        List<CompanyInfo> out = new ArrayList<>();
+        if (name == null || name.isBlank() || !resolveTrustRead()) return out;
+        try {
+            for (Object co : (List<?>) nameMatchesM.invoke(manager, name)) {
+                CompanyInfo i = infoOf(co);
+                if (i != null) out.add(i);
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        return out;
+    }
+
+    /** One company by id, or null (dissolved / hook down). */
+    public CompanyInfo companyById(UUID id) {
+        if (id == null || !resolveTrustRead()) return null;
+        try {
+            return infoOf(byIdM.invoke(manager, id));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** All live companies (GUI picker). Empty when the hook is down. */
+    public List<CompanyInfo> allCompanies() {
+        List<CompanyInfo> out = new ArrayList<>();
+        if (!resolveTrustRead()) return out;
+        try {
+            for (Object co : ((Map<?, ?>) companiesM.invoke(manager)).values()) {
+                CompanyInfo i = infoOf(co);
+                if (i != null) out.add(i);
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        return out;
+    }
+
+    /**
+     * Live membership read: is the player CEO/board/employee of ANY of the
+     * given companies? Dissolved companies are inert (byId null = skip);
+     * hook down = false (fail closed).
+     */
+    public boolean isMemberOfAny(java.util.Set<UUID> companyIds, UUID player) {
+        if (companyIds == null || companyIds.isEmpty() || player == null || !resolveTrustRead()) {
+            return false;
+        }
+        try {
+            for (UUID id : companyIds) {
+                Object co = byIdM.invoke(manager, id);
+                if (co != null && Boolean.TRUE.equals(coIsMemberM.invoke(co, player))) {
+                    return true;
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        return false;
+    }
+
     private ContractInfo info(Object ct) {
         try {
             return new ContractInfo((UUID) ctId.invoke(ct),

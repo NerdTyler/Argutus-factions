@@ -194,6 +194,9 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             case "join" -> join(player, args);
             case "leave" -> leave(player);
             case "kick" -> kick(player, args);
+            case "trust" -> trust(player, args, true);
+            case "untrust" -> trust(player, args, false);
+            case "trustlist", "trusted" -> trustList(player);
             case "promote" -> changeRank(player, args, true);
             case "demote" -> changeRank(player, args, false);
             case "claim" -> claim(player);
@@ -264,6 +267,7 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                 "&e/f info [faction] &7- faction details   &e/f list &7- all factions",
                 "&e/f invite <player> &7/ &eaccept &7/ &edeny   &e/f join <faction> &7(open factions)",
                 "&e/f leave &7/ &ekick <player> &7/ &epromote &7/ &edemote <player>",
+                "&e/f trust <player|faction|company> &7/ &euntrust &7/ &etrustlist &7- trusted outsiders may build/open in your claims (officers+; prefix player:/faction:/company: pins the kind, war suspends group trust)",
                 "&e/f claim &7/ &eunclaim &7/ &eclaims &7/ &ehome &7/ &esethome",
                 "&e/f map &7- chunk map around you (north-up; also in the GUI: Claims > Chunk Map)",
                 "&e/f territory on|off &7- personal alert when you enter/leave claimed land (default on)",
@@ -865,6 +869,263 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
         }
         m().announce(f, args[1] + " was kicked by " + player.getName() + ".");
         m().removeMember(f, target.getUniqueId());
+    }
+
+    /**
+     * v1.6.16 TRUST (Tyler's order 2026-12-09) + v1.6.17 GROUP TRUST
+     * (Tyler's order 2026-12-10): grant/revoke claim access for an outsider
+     * player, a whole faction, or a whole company. The gate mirrors kick's
+     * plain Officer+ rule. A bare name resolves across all three kinds and
+     * REFUSES on ambiguity - it must never grant the wrong entity; the
+     * explicit player:/faction:/company: prefix (or a full UUID) pins the
+     * kind. Trust is NOT membership: no rank, no treasury, no claim rights,
+     * no PvP change (logic.TrustAccess). Group trust is suspended while the
+     * visitor's faction is at enemy/war with the grantor (war overrides);
+     * per-player trust still beats relations.
+     */
+    private void trust(Player player, String[] args, boolean grant) {
+        if (needFaction(player)) {
+            return;
+        }
+        Faction f = own(player);
+        if (!rank(player, f).atLeast(Rank.OFFICER)) {
+            m().msg(player, "&cOfficers and above manage trust.");
+            return;
+        }
+        if (args.length < 2) {
+            m().msg(player, "&cUsage: /f " + (grant ? "trust" : "untrust")
+                    + " <player|faction|company> &7(prefix player:/faction:/company: to pin the kind)");
+            return;
+        }
+        // Names may contain spaces (factions/companies) - the rest is the name.
+        String raw = String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length));
+        var parsed = com.argutus.factions.logic.TrustAccess.parsePrefix(raw);
+        if (parsed.name().isBlank()) {
+            m().msg(player, "&cUsage: /f " + (grant ? "trust" : "untrust") + " <player|faction|company>");
+            return;
+        }
+        if (parsed.kind() == com.argutus.factions.logic.TrustAccess.Kind.COMPANY
+                && !m().companiesHook().available()) {
+            m().msg(player, "&cThe Companies board is not available - company trust cannot be resolved.");
+            return;
+        }
+        var candidates = trustCandidates(f, parsed, grant);
+        switch (com.argutus.factions.logic.TrustAccess.resolve(candidates)) {
+            case NONE -> {
+                m().msg(player, "&cNot found: " + raw
+                        + " &7(no player who has played, faction, or company by that name)");
+                return;
+            }
+            case AMBIGUOUS -> {
+                StringBuilder forms = new StringBuilder();
+                for (var c : candidates) {
+                    if (forms.length() > 0) forms.append("&7, &f");
+                    forms.append(c.typedForm());
+                    // Same kind + same name twice: the short id tells them apart;
+                    // the full UUID (faction:<uuid> / company:<uuid>) pins one.
+                    long twins = candidates.stream()
+                            .filter(o -> o.kind() == c.kind() && o.name().equalsIgnoreCase(c.name())).count();
+                    if (twins > 1) {
+                        forms.append(" &7(").append(c.id().toString(), 0, 8).append(")&f");
+                    }
+                }
+                m().msg(player, "&cAmbiguous: &f" + raw + " &cmatches " + forms
+                        + " &c- nothing granted. Re-run with the explicit form.");
+                return;
+            }
+            case ONE -> {
+            }
+        }
+        var target = candidates.get(0);
+        switch (target.kind()) {
+            case PLAYER -> trustPlayer(player, f, target, grant);
+            case FACTION -> trustGroup(player, f, target, grant, true);
+            case COMPANY -> trustGroup(player, f, target, grant, false);
+        }
+    }
+
+    /** Every entity a typed trust name could mean, kind-filtered by any prefix. */
+    private List<com.argutus.factions.logic.TrustAccess.Candidate> trustCandidates(
+            Faction f, com.argutus.factions.logic.TrustAccess.ParsedName parsed, boolean grant) {
+        List<com.argutus.factions.logic.TrustAccess.Candidate> out = new ArrayList<>();
+        String name = parsed.name();
+        UUID asUuid = null;
+        try {
+            asUuid = UUID.fromString(name);
+        } catch (IllegalArgumentException ignored) {
+        }
+        // Player: offline who has played (kick's resolution). On untrust, a
+        // trusted UUID also resolves even if the name record is gone.
+        if (parsed.kind() == null || parsed.kind() == com.argutus.factions.logic.TrustAccess.Kind.PLAYER) {
+            if (asUuid != null) {
+                OfflinePlayer op = Bukkit.getOfflinePlayer(asUuid);
+                if (op.hasPlayedBefore() || op.isOnline() || f.trustedPlayers().contains(asUuid)) {
+                    out.add(new com.argutus.factions.logic.TrustAccess.Candidate(
+                            com.argutus.factions.logic.TrustAccess.Kind.PLAYER, asUuid,
+                            op.getName() != null ? op.getName() : name));
+                }
+            } else {
+                OfflinePlayer op = Bukkit.getOfflinePlayer(name);
+                boolean known = op.hasPlayedBefore() || op.isOnline();
+                if (known || (!grant && f.trustedPlayers().contains(op.getUniqueId()))) {
+                    out.add(new com.argutus.factions.logic.TrustAccess.Candidate(
+                            com.argutus.factions.logic.TrustAccess.Kind.PLAYER, op.getUniqueId(),
+                            op.getName() != null ? op.getName() : name));
+                }
+            }
+        }
+        // Factions: every live faction by that name (duplicates stay ambiguous).
+        if (parsed.kind() == null || parsed.kind() == com.argutus.factions.logic.TrustAccess.Kind.FACTION) {
+            if (asUuid != null) {
+                Faction hit = m().byId(asUuid);
+                if (hit != null) {
+                    out.add(new com.argutus.factions.logic.TrustAccess.Candidate(
+                            com.argutus.factions.logic.TrustAccess.Kind.FACTION, hit.id(), hit.name()));
+                } else if (!grant && f.trustedFactions().contains(asUuid)) {
+                    // Disbanded but still trusted: resolvable for revocation.
+                    out.add(new com.argutus.factions.logic.TrustAccess.Candidate(
+                            com.argutus.factions.logic.TrustAccess.Kind.FACTION, asUuid, "(disbanded faction)"));
+                }
+            } else {
+                for (Faction other : m().factions().values()) {
+                    if (other.name().equalsIgnoreCase(name)) {
+                        out.add(new com.argutus.factions.logic.TrustAccess.Candidate(
+                                com.argutus.factions.logic.TrustAccess.Kind.FACTION, other.id(), other.name()));
+                    }
+                }
+            }
+        }
+        // Companies: Companies' own ambiguity-aware name match (fail closed
+        // when the hook is down - no candidates, never a wrong grant).
+        if (parsed.kind() == null || parsed.kind() == com.argutus.factions.logic.TrustAccess.Kind.COMPANY) {
+            var hook = m().companiesHook();
+            if (asUuid != null) {
+                var hit = hook.companyById(asUuid);
+                if (hit != null) {
+                    out.add(new com.argutus.factions.logic.TrustAccess.Candidate(
+                            com.argutus.factions.logic.TrustAccess.Kind.COMPANY, hit.id(), hit.name()));
+                } else if (!grant && f.trustedCompanies().contains(asUuid)) {
+                    out.add(new com.argutus.factions.logic.TrustAccess.Candidate(
+                            com.argutus.factions.logic.TrustAccess.Kind.COMPANY, asUuid, "(dissolved company)"));
+                }
+            } else {
+                for (var co : hook.companiesNamed(name)) {
+                    out.add(new com.argutus.factions.logic.TrustAccess.Candidate(
+                            com.argutus.factions.logic.TrustAccess.Kind.COMPANY, co.id(), co.name()));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** v1.6.16 per-player grant/revoke, unchanged semantics. */
+    private void trustPlayer(Player player, Faction f,
+                             com.argutus.factions.logic.TrustAccess.Candidate target, boolean grant) {
+        UUID targetId = target.id();
+        String targetName = target.name();
+        if (grant) {
+            switch (com.argutus.factions.logic.TrustAccess.checkGrant(
+                    f.trustedPlayers(), player.getUniqueId(), targetId, f.members().containsKey(targetId))) {
+                case SELF -> {
+                    m().msg(player, "&cYou are already a member of your own faction - you need no trust.");
+                    return;
+                }
+                case ALREADY_MEMBER -> {
+                    m().msg(player, "&c" + targetName + " is already a member of " + f.name() + " - members already have claim access.");
+                    return;
+                }
+                case ALREADY_TRUSTED -> {
+                    m().msg(player, "&c" + targetName + " is already trusted by " + f.name() + ".");
+                    return;
+                }
+                case OK -> {
+                }
+            }
+            com.argutus.factions.logic.TrustAccess.grant(f.trustedPlayers(), targetId);
+            m().announce(f, targetName + " is now trusted by " + f.name() + " (claim access granted by " + player.getName() + ").");
+            Player online = Bukkit.getPlayer(targetId);
+            if (online != null) {
+                m().msg(online, "&a" + f.name() + " now trusts you - you may build and open doors/chests in their claims.");
+            }
+        } else {
+            if (!com.argutus.factions.logic.TrustAccess.revoke(f.trustedPlayers(), targetId)) {
+                m().msg(player, "&c" + targetName + " is not trusted by " + f.name() + ".");
+                return;
+            }
+            m().announce(f, targetName + " is no longer trusted by " + f.name() + " (revoked by " + player.getName() + ").");
+            Player online = Bukkit.getPlayer(targetId);
+            if (online != null) {
+                m().msg(online, "&c" + f.name() + " no longer trusts you - your access to their claims is revoked.");
+            }
+        }
+        m().save();
+    }
+
+    /** v1.6.17 group grant/revoke: a whole faction or a whole company. */
+    private void trustGroup(Player player, Faction f,
+                            com.argutus.factions.logic.TrustAccess.Candidate target, boolean grant,
+                            boolean factionKind) {
+        java.util.Set<UUID> set = factionKind ? f.trustedFactions() : f.trustedCompanies();
+        String kindWord = factionKind ? "faction" : "company";
+        String memberWord = factionKind ? "members" : "employees";
+        if (grant) {
+            switch (com.argutus.factions.logic.TrustAccess.checkGroupGrant(
+                    set, target.id(), factionKind && target.id().equals(f.id()))) {
+                case OWN_FACTION -> {
+                    m().msg(player, "&c" + f.name() + " cannot trust itself - your members already have claim access.");
+                    return;
+                }
+                case ALREADY_TRUSTED -> {
+                    m().msg(player, "&cThe " + kindWord + " " + target.name() + " is already trusted by " + f.name() + ".");
+                    return;
+                }
+                case OK -> {
+                }
+            }
+            com.argutus.factions.logic.TrustAccess.grant(set, target.id());
+            m().announce(f, "The " + kindWord + " " + target.name() + " is now trusted by " + f.name()
+                    + " - its " + memberWord + " may build and open doors/chests in " + f.name()
+                    + " claims (granted by " + player.getName() + "). War suspends group trust.");
+        } else {
+            if (!com.argutus.factions.logic.TrustAccess.revoke(set, target.id())) {
+                m().msg(player, "&cThe " + kindWord + " " + target.name() + " is not trusted by " + f.name() + ".");
+                return;
+            }
+            m().announce(f, "The " + kindWord + " " + target.name() + " is no longer trusted by " + f.name()
+                    + " (revoked by " + player.getName() + ").");
+        }
+        m().save();
+    }
+
+    /** v1.6.16 + v1.6.17: who this faction trusts with claim access (any member may look). */
+    private void trustList(Player player) {
+        if (needFaction(player)) {
+            return;
+        }
+        Faction f = own(player);
+        int total = f.trustedPlayers().size() + f.trustedFactions().size() + f.trustedCompanies().size();
+        if (total == 0) {
+            m().msg(player, "&7" + f.name() + " trusts no outsiders. Officers can grant claim access with /f trust <player|faction|company>.");
+            return;
+        }
+        StringBuilder names = new StringBuilder();
+        for (UUID trusted : f.trustedPlayers()) {
+            if (names.length() > 0) names.append(", ");
+            names.append(FactionManager.nameOf(trusted));
+        }
+        for (UUID trusted : f.trustedFactions()) {
+            if (names.length() > 0) names.append(", ");
+            Faction other = m().byId(trusted);
+            names.append("faction:").append(other != null ? other.name()
+                    : "(disbanded " + trusted.toString().substring(0, 8) + ")");
+        }
+        for (UUID trusted : f.trustedCompanies()) {
+            if (names.length() > 0) names.append(", ");
+            var co = m().companiesHook().companyById(trusted);
+            names.append("company:").append(co != null ? co.name()
+                    : "(dissolved " + trusted.toString().substring(0, 8) + ")");
+        }
+        m().msg(player, "&eTrusted by " + f.name() + " &7(" + total + ")&e: &f" + names);
     }
 
     private void changeRank(Player player, String[] args, boolean promote) {
@@ -3464,6 +3725,37 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
         }
     }
 
+    /** v1.6.16 + v1.6.17: prefix-filtered TRUST set of the sender's faction
+     *  (the /f untrust target set) - players bare, groups in their pinned
+     *  faction:/company: form so completion never reintroduces ambiguity. */
+    private void completeTrustedNames(List<String> out, Player player, String prefix) {
+        Faction f = own(player);
+        if (f == null) {
+            return;
+        }
+        String low = prefix.toLowerCase();
+        for (UUID id : f.trustedPlayers()) {
+            String name = FactionManager.nameOf(id);
+            if (name != null && name.toLowerCase().startsWith(low)) {
+                out.add(name);
+            }
+        }
+        for (UUID id : f.trustedFactions()) {
+            Faction other = m().byId(id);
+            String form = "faction:" + (other != null ? other.name() : id);
+            if (form.toLowerCase().startsWith(low)) {
+                out.add(form);
+            }
+        }
+        for (UUID id : f.trustedCompanies()) {
+            var co = m().companiesHook().companyById(id);
+            String form = "company:" + (co != null ? co.name() : id);
+            if (form.toLowerCase().startsWith(low)) {
+                out.add(form);
+            }
+        }
+    }
+
     /**
      * §10 mop-up (questtrain SMALL-7): prefix-filtered ids of the sender's
      * OWN faction's live quest postings, in the 8-char display form
@@ -3504,7 +3796,7 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
         List<String> out = new ArrayList<>();
         if (args.length == 1) {
             for (String s : List.of("menu", "gui", "help", "create", "disband", "info", "list", "invite", "accept", "deny",
-                    "join", "leave", "kick", "promote", "demote", "claim", "unclaim", "claims", "map", "territory", "home",
+                    "join", "leave", "kick", "trust", "untrust", "trustlist", "trusted", "promote", "demote", "claim", "unclaim", "claims", "map", "territory", "home",
                     "sethome", "desc", "rename", "open", "close", "tax", "settax", "deposit", "withdraw",
                     "balance", "gov", "title", "chat", "ally", "truce", "neutral", "war", "peace", "vote",
                     "elect", "challenge", "crown", "doctrine", "coup", "revolt", "exile", "pardon", "spy",
@@ -3538,6 +3830,23 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                     if (tok.toLowerCase().startsWith(args[args.length - 1].toLowerCase())) out.add(tok);
                 }
             }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("trust")) {
+            // v1.6.17: trust resolves players, factions and companies. Offer
+            // online players (the practical per-player grant set) plus faction
+            // and company names in pinned form - never a bare ambiguous name.
+            completeOnlinePlayers(out, args[1]);
+            String low = args[1].toLowerCase();
+            for (Faction other : m().factions().values()) {
+                String form = "faction:" + other.name();
+                if (form.toLowerCase().startsWith(low)) out.add(form);
+            }
+            for (var co : m().companiesHook().allCompanies()) {
+                String form = "company:" + co.name();
+                if (form.toLowerCase().startsWith(low)) out.add(form);
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("untrust") && sender instanceof Player trustSender) {
+            // untrust accepts exactly the sender's faction trust set - offer it.
+            completeTrustedNames(out, trustSender, args[1]);
         } else if (args.length == 2 && args[0].equalsIgnoreCase("invite")) {
             // invite's handler requires a live player (getPlayerExact) -
             // online-only on both legs by design (v1.6.7, FA-NEW-2).

@@ -61,6 +61,8 @@ public final class FactionStore {
                 || key.equals("composition-status") || key.equals("composition-race")
                 || key.equals("composition-share") || key.equals("composition-distinct")
                 || key.equals("military-posture") || key.startsWith("military-posture")
+                || key.equals("trusted-players")
+                || key.equals("trusted-factions") || key.equals("trusted-companies")
                 || key.startsWith("members") || key.startsWith("relations") || key.startsWith("wars");
     }
 
@@ -159,6 +161,30 @@ public final class FactionStore {
                 taxed.add(member.toString());
             }
             yaml.set(base + "taxed-this-cycle", taxed);
+            // v1.6.16 TRUST: a shared (unitary) field like the roster - suppressed
+            // locally while unitary is on; the shared record is its single home.
+            if (!suppressed(unitary, "trusted-players")) {
+                List<String> trusted = new ArrayList<>();
+                for (UUID t : f.trustedPlayers()) {
+                    trusted.add(t.toString());
+                }
+                yaml.set(base + "trusted-players", trusted);
+            }
+            // v1.6.17 GROUP TRUST: same shared-field discipline as trusted-players.
+            if (!suppressed(unitary, "trusted-factions")) {
+                List<String> trustedFactions = new ArrayList<>();
+                for (UUID t : f.trustedFactions()) {
+                    trustedFactions.add(t.toString());
+                }
+                yaml.set(base + "trusted-factions", trustedFactions);
+            }
+            if (!suppressed(unitary, "trusted-companies")) {
+                List<String> trustedCompanies = new ArrayList<>();
+                for (UUID t : f.trustedCompanies()) {
+                    trustedCompanies.add(t.toString());
+                }
+                yaml.set(base + "trusted-companies", trustedCompanies);
+            }
             if (f.hasHome()) {
                 yaml.set(base + "home.world", f.homeWorld());
                 yaml.set(base + "home.x", f.homeX());
@@ -648,6 +674,17 @@ public final class FactionStore {
                 }
                 for (String member : yaml.getStringList(base + "taxed-this-cycle")) {
                     f.taxedThisCycle().add(UUID.fromString(member));
+                }
+                // v1.6.16 TRUST: absent on pre-1.6.16 data - defaults to empty.
+                for (String t : yaml.getStringList(base + "trusted-players")) {
+                    f.trustedPlayers().add(UUID.fromString(t));
+                }
+                // v1.6.17 GROUP TRUST: absent on pre-1.6.17 data - defaults to empty.
+                for (String t : yaml.getStringList(base + "trusted-factions")) {
+                    f.trustedFactions().add(UUID.fromString(t));
+                }
+                for (String t : yaml.getStringList(base + "trusted-companies")) {
+                    f.trustedCompanies().add(UUID.fromString(t));
                 }
                 // Restore president spend tracking through the public recorder API shape.
                 String spendDay = yaml.getString(base + "president-spend-day", "");

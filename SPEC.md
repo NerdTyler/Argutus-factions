@@ -2361,3 +2361,106 @@ ArgutusRaces gains a second carried subrace, WEREWOLF, alongside VAMPIRE
   applied inside ArgutusRaces (which owns the passive); Factions supplies
   effective-race identity, composition status, and territory membership —
   the same seam the vampire sunlight synergy uses today.
+
+## Trust (v1.6.16, Tyler's order 2026-12-09)
+
+Tyler, in Argutus, was physically blocked inside Resurection's claims —
+"i dont have a way for you to give me trust". Factions had no trust
+concept at all. Now it does:
+
+- **Faction trust set:** each faction holds a set of trusted player UUIDs
+  (`Faction.trustedPlayers`, persisted as `trusted-players`). A trusted
+  player is NOT a member: no rank, no treasury, no claim/unclaim, no
+  faction management, no member benefits.
+- **Access:** `ProtectionListener.canBuild` grants a trusted outsider
+  exactly what a member gets at that seam — break/place blocks and open
+  containers, doors, trapdoors and fence gates in the owner's claims
+  (the pure rule is `logic.TrustAccess.canAccess`, delegated to by the
+  listener). Trust is the OWNER's grant, by player: it works even when
+  the trusted player belongs to an enemy faction, and an ally the owner
+  has not trusted gets nothing extra.
+- **Scope pin:** trust changes NOTHING about PvP (the claim PvP rule
+  reads relations only, in both directions) and does not touch the
+  enemy-raid path, claim/unclaim, treasury/economy, faction management,
+  or war logic. Own-faction benefit mechanics (XP, homeland drops,
+  altars) stay members-only.
+- **Commands (officers+, kick's gate):** `/f trust <player>` grants
+  (offline players who have played before resolve, like kick; self,
+  existing members, already-trusted and never-played names are refused),
+  `/f untrust <player>` revokes, `/f trustlist` (alias `/f trusted`)
+  lists. The target is notified in-game when online; changes save
+  immediately. Joining the faction removes a now-redundant trust entry.
+- **GUI:** Members panel → Trusted Players panel: trusted heads listed,
+  officers click a head to revoke, and an add button opens the TRUST
+  picker (online players who are not members of your faction — members
+  of other factions included). Display gate `GuiAccess.canTrust`.
+- **Cross-server:** trust is faction-global like the roster, so it rides
+  the unitary SharedRecord (`trusted.<uuid>` entries; snapshot, applyTo
+  and the three-way merge all carry it; offline merge unions it) and is
+  suppressed from the local YAML while unitary is on. Pre-1.6.16 data
+  loads with an empty trust set.
+
+## Group trust (v1.6.17, Tyler's order 2026-12-10)
+
+"Add to trust a faction or company or whatever." Two rulings from Tyler
+the same day pin the design: **(1) war overrides** group trust, and
+**(2) scope is faction land only** — factions trusting factions or
+companies; companies never become grantors and there is no trust on
+company land.
+
+- **Group trust sets:** each faction also holds trusted faction ids and
+  trusted company ids (`Faction.trustedFactions` /
+  `Faction.trustedCompanies`, persisted as `trusted-factions` /
+  `trusted-companies`, absent on pre-1.6.17 data = empty). A member of a
+  trusted faction, or an employee (CEO/board/employee) of a trusted
+  company, gets exactly the trusted-player access in the grantor's
+  claims — break/place, containers, doors, trapdoors, fence gates.
+  Membership is read LIVE on every check: leaving the group ends the
+  access immediately, and a disbanded faction / dissolved company entry
+  is inert (no member can match it) and remains revocable by id.
+- **War overrides (Tyler's ruling):** while the visitor's own faction
+  stands in ENEMY relation or active war/invasion with the grantor,
+  group-trust access is SUSPENDED on both paths (faction trust and
+  company trust) until relations are no longer enemy/war. Per-player
+  trust (v1.6.16) is unchanged — a personal vouch still beats relations.
+  The enemy-raid path is untouched: suspension removes the trust grant,
+  it does not change what raiding already allows.
+- **Scope pin:** group trust confers no more than per-player trust — no
+  rank, treasury, claim/unclaim, management, member benefits, and no PvP
+  consequence in either direction. The grantor's own members are
+  unaffected.
+- **Company resolution:** through the existing reflective CompaniesHook
+  (softdepend), extended with read-only `nameMatches` / `byId` /
+  `companies` / `Company.isMember` reads. ArgutusCompanies itself is
+  untouched. Hook down = fail closed: company trust grants nothing and
+  company names do not resolve.
+- **Commands (officers+, unchanged gate):** `/f trust <name>`,
+  `/f untrust <name>`, `/f trustlist` handle players, factions and
+  companies; names may contain spaces. A bare name resolves across all
+  three kinds and REFUSES on ambiguity, naming the matches — it never
+  grants the wrong entity. `player:` / `faction:` / `company:` prefixes
+  pin the kind, and a full UUID pins one entity exactly (also the
+  revocation path for disbanded/dissolved entries). Refused: own
+  faction, already-trusted (any kind), nonexistent. Confirmation names
+  kind + name to the granting faction; no broadcast to the trusted group.
+- **GUI:** Members → Trust panel lists players (heads), factions
+  (shield) and companies (gold ingot); officers click an entry to
+  revoke and get Trust a Player / Faction / Company pickers. GUI acts
+  dispatch through the command layer in pinned UUID form.
+- **Cross-server:** group trust is faction-global like per-player trust
+  and rides the unitary SharedRecord (`trusted-faction.<uuid>` /
+  `trusted-company.<uuid>` entries; snapshot, applyTo and the three-way
+  merge all carry them), suppressed from local YAML while unitary is
+  on. Pre-1.6.17 records load with empty group sets.
+
+## No burned money (1.6.18, 2026-12-11)
+
+Tyler: "never let the money just disappear / make it go where it is
+meant to go." Home-respawn fee lands in the faction treasury;
+forfeited coup bond goes to the surviving regime's treasury; weekly
+tax credited in full (Melting Pot 10% evaporation removed); disband
+pays treasury + fief funds + live coup bonds to the leader; a
+departing lord's fief fund sweeps to the royal treasury. Land
+upkeep/claim cost, government/doctrine/tradition/title changes,
+crowning, religious-war and espionage costs remain flagged sinks
+pending Tyler's ruling (wave BUILD-NOTES).

@@ -90,6 +90,10 @@ public final class FactionMerge {
         }
         report.add("Roster: union of " + survivor.members.size() + " members; " + conflicts + " conflict(s) resolved higher-rank / earlier-join (JC-3)");
 
+        // Trust (v1.6.16): union, like the roster — a merge never strips claim access.
+        survivor.trusted.addAll(other.trusted);
+        report.add("Trust: union - survivor now trusts " + survivor.trusted.size() + " outsider(s) with claim access");
+
         // Government/flavour: survivor's stand whole (JC-10/JC-11) — nothing copied.
         report.add("Government: survivor's stands whole — " + survivor.governmentId + " (retiring record's " + other.governmentId + " recorded here and gone)");
         // Retiring record's transition dies with it; survivor's transition is untouched (JC-11).

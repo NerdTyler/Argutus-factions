@@ -59,7 +59,7 @@ import java.util.UUID;
 public final class FactionMenu implements Listener {
 
     public enum Panel {
-        HUB, FACTION_LIST, FACTION_INFO, MEMBERS, MEMBER_DETAIL, PICKER,
+        HUB, FACTION_LIST, FACTION_INFO, MEMBERS, MEMBER_DETAIL, TRUST, PICKER,
         TREASURY, AMOUNT, SETTAX, CLAIMS, CLAIMS_LIST, CLAIM_MAP, GOVERNMENT, GOV_LIST,
         GOV_DETAIL, TITLES, DOCTRINES, DIPLOMACY, RELATION, POLITICS,
         SPY_ACTIONS, SPY_TARGETS, VOTE, INFO, CONFIRM, MILITARY, WAR_ORDERS, COUP_APPROACH, TRADITIONS, DIPLOMACY_FORM, LETTER_CHANNEL,
@@ -266,6 +266,7 @@ public final class FactionMenu implements Listener {
             case FACTION_INFO -> openFactionInfo(player, holder);
             case MEMBERS -> openMembers(player, holder);
             case MEMBER_DETAIL -> openMemberDetail(player, holder);
+            case TRUST -> openTrust(player, holder);
             case PICKER -> openPicker(player, holder);
             case TREASURY -> openTreasury(player);
             case AMOUNT -> openAmount(player, holder);
@@ -312,7 +313,7 @@ public final class FactionMenu implements Listener {
         // (MEMBERS / POLITICS / GOVERNMENT) - route() honours holder.origin.
         return switch (panel) {
             case FACTION_INFO -> Panel.FACTION_LIST;
-            case MEMBER_DETAIL, PICKER -> Panel.MEMBERS;
+            case MEMBER_DETAIL, PICKER, TRUST -> Panel.MEMBERS;
             case AMOUNT, SETTAX -> Panel.TREASURY;
             case CLAIMS_LIST, CLAIM_MAP -> Panel.CLAIMS;
             case SPY_TARGETS -> Panel.SPY_ACTIONS;
@@ -654,6 +655,11 @@ public final class FactionMenu implements Listener {
             inv.setItem(46, item(Material.EMERALD, "&aInvite Player",
                     List.of("Pick an online player to invite."), "picker:INVITE"));
         }
+        inv.setItem(47, item(Material.OAK_DOOR, "&eTrust &7("
+                        + (f.trustedPlayers().size() + f.trustedFactions().size() + f.trustedCompanies().size()) + ")",
+                List.of("Trusted players, factions and companies who may",
+                        "build and open doors/chests in " + f.name() + " claims.",
+                        "Not members - access only. War suspends group trust."), "panel:TRUST"));
         if (GuiAccess.canEditDescription(myRank)) {
             // v1.6.7 (FA-NEW-3): clearing is an explicit token on both
             // legs - typing "clear" into this anvil reaches desc()'s
@@ -760,6 +766,9 @@ public final class FactionMenu implements Listener {
             case "EXILE" -> "&6Exile a traitor";
             case "PARDON" -> "&6Pardon a traitor";
             case "HEIR" -> "&6Name your heir";
+            case "TRUST" -> "&6Trust a player";
+            case "TRUST_FACTION" -> "&6Trust a faction";
+            case "TRUST_COMPANY" -> "&6Trust a company";
             default -> "&6Pick a player";
         };
         Inventory inv = open(player, h, 54, title);
@@ -785,6 +794,48 @@ public final class FactionMenu implements Listener {
                         default -> "Click to flag as your plant in their NEXT faction.";
                     });
                     items.add(head(member, "&e" + FactionManager.nameOf(member), lore, "pick:" + member));
+                }
+            }
+            case "TRUST" -> {
+                // Online players who are not members of THIS faction and not
+                // already trusted. Members of OTHER factions are the whole
+                // point (unlike INVITE, which skips anyone factioned).
+                for (Player online : Bukkit.getOnlinePlayers()) {
+                    if (online.getUniqueId().equals(player.getUniqueId())
+                            || f.members().containsKey(online.getUniqueId())
+                            || f.trustedPlayers().contains(online.getUniqueId())) {
+                        continue;
+                    }
+                    items.add(head(online.getUniqueId(), "&e" + online.getName(),
+                            List.of("Click to trust with access to " + f.name() + " claims."), "pick:" + online.getUniqueId()));
+                }
+            }
+            case "TRUST_FACTION" -> {
+                // v1.6.17: every other faction not already trusted.
+                for (Faction other : m().factions().values()) {
+                    if (other.id().equals(f.id()) || f.trustedFactions().contains(other.id())) {
+                        continue;
+                    }
+                    items.add(item(Material.SHIELD, "&e" + other.name(),
+                            List.of("Faction - its members may build and open",
+                                    "doors/chests in " + f.name() + " claims.",
+                                    "War with them suspends this trust.",
+                                    "Click to trust."),
+                            "pickfaction:" + other.id()));
+                }
+            }
+            case "TRUST_COMPANY" -> {
+                // v1.6.17: every company not already trusted (hook fail-closed).
+                for (var co : m().companiesHook().allCompanies()) {
+                    if (f.trustedCompanies().contains(co.id())) {
+                        continue;
+                    }
+                    items.add(item(Material.GOLD_INGOT, "&e" + co.name(),
+                            List.of("Company - its employees may build and open",
+                                    "doors/chests in " + f.name() + " claims.",
+                                    "War with an employee's faction suspends",
+                                    "that employee's access. Click to trust."),
+                            "pickcompany:" + co.id()));
                 }
             }
             case "HEIR" -> {
@@ -820,6 +871,89 @@ public final class FactionMenu implements Listener {
         }
         fillList(inv, items, h.page);
         h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
+    }
+
+    // ------------------------------------------------------------------
+    // Trust (v1.6.16)
+    // ------------------------------------------------------------------
+
+    /**
+     * v1.6.16 TRUST panel: the faction's trusted outsiders as heads.
+     * Officers+ (GuiAccess.canTrust, the /f trust gate) click a head to
+     * revoke, and get the add button opening the TRUST picker (online
+     * non-members of THIS faction - members of other factions included,
+     * that is the point). Everyone else just sees the list: the command
+     * layer enforces the gate on every act dispatched from here anyway.
+     */
+    private void openTrust(Player player, Holder holder) {
+        Faction f = m().factionOf(player.getUniqueId());
+        if (f == null) {
+            openHub(player);
+            return;
+        }
+        Holder h = new Holder(Panel.TRUST);
+        h.page = holder.page;
+        Inventory inv = open(player, h, 54, "&6Trusted by " + f.name());
+        boolean canManage = GuiAccess.canTrust(f.rankOf(player.getUniqueId()));
+        List<ItemStack> items = new ArrayList<>();
+        for (UUID trusted : f.trustedPlayers()) {
+            List<String> lore = new ArrayList<>();
+            lore.add("Player - may build and open doors/chests in " + f.name() + " claims.");
+            lore.add("Not a member - no rank, treasury or claim rights.");
+            if (canManage) {
+                lore.add("&cClick to revoke trust.");
+            }
+            items.add(head(trusted, "&e" + FactionManager.nameOf(trusted), lore,
+                    canManage ? "untrust:" + trusted : null));
+        }
+        // v1.6.17 GROUP TRUST entries, distinct icons; click revokes.
+        for (UUID trusted : f.trustedFactions()) {
+            Faction other = m().byId(trusted);
+            List<String> lore = new ArrayList<>();
+            lore.add("Faction - its members may build and open");
+            lore.add("doors/chests in " + f.name() + " claims.");
+            lore.add("War with them suspends this trust.");
+            if (canManage) {
+                lore.add("&cClick to revoke trust.");
+            }
+            items.add(item(Material.SHIELD,
+                    "&e" + (other != null ? other.name() : "(disbanded faction)"), lore,
+                    canManage ? "untrustfaction:" + trusted : null));
+        }
+        for (UUID trusted : f.trustedCompanies()) {
+            var co = m().companiesHook().companyById(trusted);
+            List<String> lore = new ArrayList<>();
+            lore.add("Company - its employees may build and open");
+            lore.add("doors/chests in " + f.name() + " claims.");
+            lore.add("War with an employee's faction suspends their access.");
+            if (canManage) {
+                lore.add("&cClick to revoke trust.");
+            }
+            items.add(item(Material.GOLD_INGOT,
+                    "&e" + (co != null ? co.name() : "(dissolved company)"), lore,
+                    canManage ? "untrustcompany:" + trusted : null));
+        }
+        if (items.isEmpty()) {
+            items.add(item(Material.PAPER, "&7Nobody trusted yet",
+                    List.of(f.name() + " trusts no outsiders.",
+                            "Trusted players, factions and companies can",
+                            "work in your claims without joining."), null));
+        }
+        fillList(inv, items, h.page, "Back to Members.");
+        h.page = GuiMath.clampPage(h.page, items.size(), PAGE_SIZE);
+        if (canManage) {
+            inv.setItem(46, item(Material.EMERALD, "&aTrust a Player",
+                    List.of("Pick an online player to grant claim access."), "picker:TRUST"));
+            inv.setItem(47, item(Material.SHIELD, "&aTrust a Faction",
+                    List.of("Pick a faction - its members get claim access.",
+                            "War with them suspends it."), "picker:TRUST_FACTION"));
+            inv.setItem(48, item(Material.GOLD_INGOT, "&aTrust a Company",
+                    List.of("Pick a company - its employees get claim access."), "picker:TRUST_COMPANY"));
+        }
+        inv.setItem(50, item(Material.WRITABLE_BOOK, "&eBy command",
+                List.of("/f trust <player|faction|company>",
+                        "Prefix player:/faction:/company: pins the kind.",
+                        "/f untrust <name> / /f trustlist"), null));
     }
 
     // ------------------------------------------------------------------
@@ -2973,6 +3107,32 @@ public final class FactionMenu implements Listener {
             reopen(player, Panel.TRADITIONS);
             return;
         }
+        if (action.startsWith("untrust:")) {
+            UUID target = UUID.fromString(action.substring("untrust:".length()));
+            act(player, "untrust", FactionManager.nameOf(target));
+            reopen(player, Panel.TRUST);
+            return;
+        }
+        if (action.startsWith("untrustfaction:")) {
+            act(player, "untrust", "faction:" + action.substring("untrustfaction:".length()));
+            reopen(player, Panel.TRUST);
+            return;
+        }
+        if (action.startsWith("untrustcompany:")) {
+            act(player, "untrust", "company:" + action.substring("untrustcompany:".length()));
+            reopen(player, Panel.TRUST);
+            return;
+        }
+        if (action.startsWith("pickfaction:")) {
+            act(player, "trust", "faction:" + action.substring("pickfaction:".length()));
+            reopen(player, Panel.TRUST);
+            return;
+        }
+        if (action.startsWith("pickcompany:")) {
+            act(player, "trust", "company:" + action.substring("pickcompany:".length()));
+            reopen(player, Panel.TRUST);
+            return;
+        }
         if (action.startsWith("do:")) {
             handleDo(player, holder, action.substring("do:".length()));
             return;
@@ -3002,6 +3162,10 @@ public final class FactionMenu implements Listener {
             case "HEIR" -> {
                 act(player, "heir", name);
                 reopen(player, Panel.GOVERNMENT);
+            }
+            case "TRUST" -> {
+                act(player, "trust", name);
+                reopen(player, Panel.TRUST);
             }
             case "PLANT" -> {
                 act(player, "spy", "plant", name);

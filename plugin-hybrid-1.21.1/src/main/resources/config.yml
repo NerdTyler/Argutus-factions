@@ -321,7 +321,7 @@ quests:
 unitary:
   enabled: true
   shared-dir: "shared/factions"
-  server-id: "hybrid"
+  server-id: "vanilla"
   lock-stale-seconds: 30
   lock-wait-millis: 250
 

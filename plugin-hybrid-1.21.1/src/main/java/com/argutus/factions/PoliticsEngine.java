@@ -334,6 +334,8 @@ public final class PoliticsEngine {
         resolveApproachWeights(f, coup, false);
         long now = System.currentTimeMillis();
         manager.coups().remove(coup);
+        // No burned money: forfeited bond goes to the surviving regime.
+        f.treasury().deposit(coup.bond());
         int supportPercent = coup.supportPercent(f.memberCount());
         if (CoupMath.civilWarOnFailedCoup(supportPercent, manager.compositionOf(f))
                 && civilWarOf(f) == null && now >= f.civilWarImmuneUntil()) {

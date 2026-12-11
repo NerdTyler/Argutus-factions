@@ -966,6 +966,12 @@ public final class FactionManager {
             plugin.getLogger().warning("[unitary] " + gate);
             return;
         }
+        // No burned money: treasury, fief funds and live coup bonds
+        // are paid out to the leader before the record is removed.
+        double sweep = f.treasury().balance();
+        for (double v : f.fiefFunds().values()) sweep += Math.max(0, v);
+        for (var c : coups) if (c.factionId().equals(f.id())) sweep += c.bond();
+        if (sweep > 0 && f.leader() != null) deposit(f.leader(), sweep);
         for (String claim : new ArrayList<>(f.claims())) {
             claimOwner.remove(claim);
         }
@@ -987,6 +993,7 @@ public final class FactionManager {
     }
 
     public void addMember(Faction f, UUID player, Rank rank) {
+        f.trustedPlayers().remove(player); // v1.6.16: a member needs no trust entry in their own faction
         f.members().put(player, new Faction.MemberData(rank, System.currentTimeMillis()));
         playerFaction.put(player, f.id());
         invites.remove(player);
@@ -994,6 +1001,11 @@ public final class FactionManager {
     }
 
     public void removeMember(Faction f, UUID player) {
+        // No burned money: a departing lord's fief fund sweeps to the
+        // royal treasury instead of stranding until disband.
+        Double strandedBox = f.fiefFunds().remove(player);
+        double stranded = strandedBox == null ? 0 : Math.max(0, strandedBox);
+        if (stranded > 0) f.treasury().deposit(stranded);
         f.members().remove(player);
         playerFaction.remove(player);
         chatModes.remove(player);
@@ -1987,7 +1999,9 @@ public final class FactionManager {
                 // traditionPoolPoints), then the +15% collection cap binds.
                 bonus = com.argutus.factions.logic.TraditionMath.composeCollectionBonus(bonus,
                         traditionPoolPoints(f, "treasury"), CompositionMath.collectionBonusCap());
-                double credited = total * CompositionMath.taxCollectionFactor(compositionOf(f)) * (1.0 + bonus);
+                // No burned money: Melting Pot inefficiency no longer
+                // evaporates 10% of members' tax; treasury credited in full.
+                double credited = total * (1.0 + bonus);
                 f.treasury().deposit(credited);
                 announce(f, "&eTaxes collected: " + money(total) + " from " + taxed
                         + " members. Treasury: " + money(f.treasury().balance()) + ".");

@@ -260,6 +260,9 @@ public final class UnitaryService {
         for (var e : f.members().entrySet()) {
             r.members.put(e.getKey(), new SharedRecord.MemberRow(e.getValue().rank, e.getValue().joinedAt, e.getValue().lifetimeContribution));
         }
+        r.trusted.addAll(f.trustedPlayers());
+        r.trustedFactions.addAll(f.trustedFactions());
+        r.trustedCompanies.addAll(f.trustedCompanies());
         projectRelations(r, manager);
         projectWars(r, manager);
         // Preserve bookkeeping the live model does not carry (link state, beats, invasions, cooldowns).
@@ -359,6 +362,12 @@ public final class UnitaryService {
             md.lifetimeContribution = e.getValue().contribution;
             f.members().put(e.getKey(), md);
         }
+        f.trustedPlayers().clear();
+        f.trustedPlayers().addAll(r.trusted);
+        f.trustedFactions().clear();
+        f.trustedFactions().addAll(r.trustedFactions);
+        f.trustedCompanies().clear();
+        f.trustedCompanies().addAll(r.trustedCompanies);
         // 1.6.14: the roster was just replaced wholesale — rebuild the
         // manager's player -> faction index for this faction, or every
         // member above keeps resolving as factionless (registerLoaded only
@@ -470,6 +479,26 @@ public final class UnitaryService {
                     cur.members.put(e.getKey(), e.getValue()); // added/changed here
                 }
             }
+        }
+        // Trust set (v1.6.16): per-entry three-way merge, same discipline as the roster.
+        if (base == null) {
+            cur.trusted.clear();
+            cur.trusted.addAll(local.trusted);
+        } else {
+            for (UUID t : base.trusted) if (!local.trusted.contains(t)) cur.trusted.remove(t); // revoked here
+            for (UUID t : local.trusted) if (!base.trusted.contains(t)) cur.trusted.add(t); // granted here
+        }
+        // Group trust sets (v1.6.17): identical per-entry three-way merge.
+        if (base == null) {
+            cur.trustedFactions.clear();
+            cur.trustedFactions.addAll(local.trustedFactions);
+            cur.trustedCompanies.clear();
+            cur.trustedCompanies.addAll(local.trustedCompanies);
+        } else {
+            for (UUID t : base.trustedFactions) if (!local.trustedFactions.contains(t)) cur.trustedFactions.remove(t);
+            for (UUID t : local.trustedFactions) if (!base.trustedFactions.contains(t)) cur.trustedFactions.add(t);
+            for (UUID t : base.trustedCompanies) if (!local.trustedCompanies.contains(t)) cur.trustedCompanies.remove(t);
+            for (UUID t : local.trustedCompanies) if (!base.trustedCompanies.contains(t)) cur.trustedCompanies.add(t);
         }
         // Relations declared by this faction: same per-entry discipline.
         if (base == null) {

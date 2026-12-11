@@ -53,6 +53,11 @@ public final class GuiAccess {
         return rank != null && rank.atLeast(Rank.OFFICER);
     }
 
+    /** Trust management (grant/revoke): Officer+, as in /f trust and /f untrust (the kick gate). */
+    public static boolean canTrust(Rank rank) {
+        return rank != null && rank.atLeast(Rank.OFFICER);
+    }
+
     /** Watch toggle: Officer+, as in /f watch. */
     public static boolean canRunWatch(Rank rank) {
         return rank != null && rank.atLeast(Rank.OFFICER);

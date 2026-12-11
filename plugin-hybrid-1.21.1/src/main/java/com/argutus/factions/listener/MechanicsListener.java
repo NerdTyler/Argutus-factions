@@ -530,7 +530,7 @@ public final class MechanicsListener implements Listener {
                 GovernmentModule gov = manager.govOf(f);
                 double fee = gov != null && gov.respawnFree()
                         ? 0 : plugin.getConfig().getDouble("respawn.faction-home-fee", 25);
-                chargeFee(manager, player, fee);
+                chargeFee(manager, player, fee, f);
                 // Cursed Theocracy: hellfire rebirth - 30s of Fire Resistance after a home respawn.
                 if (manager.isCursed(f)) {
                     Bukkit.getScheduler().runTaskLater(plugin, () -> {
@@ -545,17 +545,26 @@ public final class MechanicsListener implements Listener {
             }
         }
         if (f == null) {
-            chargeFee(manager, player, plugin.getConfig().getDouble("respawn.factionless-fee", 50));
+            chargeFee(manager, player, plugin.getConfig().getDouble("respawn.factionless-fee", 50), null);
         }
     }
 
-    private void chargeFee(FactionManager manager, Player player, double fee) {
+    private void chargeFee(FactionManager manager, Player player, double fee,
+                           com.argutus.factions.model.Faction home) {
         if (fee <= 0) {
             return;
         }
         double charge = Math.min(fee, manager.balance(player.getUniqueId()));
         if (charge > 0 && manager.withdraw(player.getUniqueId(), charge)) {
-            manager.msg(player, "&7Respawn fee: " + FactionManager.money(charge) + ".");
+            // No burned money (Tyler 2026-12-11): the home-respawn fee
+            // lands in the faction treasury. Factionless fee has no
+            // recipient and remains a flagged design sink.
+            if (home != null) {
+                home.treasury().deposit(charge);
+                manager.save();
+            }
+            manager.msg(player, "&7Respawn fee: " + FactionManager.money(charge)
+                    + (home != null ? " (to " + home.name() + " treasury)" : "") + ".");
         }
     }
 }

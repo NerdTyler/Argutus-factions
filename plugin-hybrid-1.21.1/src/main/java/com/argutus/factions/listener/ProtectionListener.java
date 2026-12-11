@@ -3,6 +3,7 @@ package com.argutus.factions.listener;
 import com.argutus.factions.ArgutusFactions;
 import com.argutus.factions.FactionManager;
 import com.argutus.factions.model.Faction;
+import com.argutus.factions.logic.TrustAccess;
 import com.argutus.factions.model.Relation;
 import org.bukkit.Material;
 import org.bukkit.Tag;
@@ -25,8 +26,37 @@ public final class ProtectionListener implements Listener {
 
     private final ArgutusFactions plugin;
 
+    // v1.6.17: open-invasion pair cache for the group-trust war override.
+    // allOpenOps() reads the shared store fresh, so it is consulted only on
+    // the group-trust path and cached briefly; an invasion sits inside a
+    // live war, so the ENEMY/warData checks already cover the normal case -
+    // this catches an op still open after relations were reset by hand.
+    private volatile long invasionCacheAt;
+    private volatile java.util.Set<String> invasionPairs = java.util.Set.of();
+
     public ProtectionListener(ArgutusFactions plugin) {
         this.plugin = plugin;
+    }
+
+    private boolean invasionOpenBetween(java.util.UUID a, java.util.UUID b) {
+        var runtime = plugin.invasionRuntime();
+        if (runtime == null) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (now - invasionCacheAt > 30_000L) {
+            java.util.Set<String> pairs = new java.util.HashSet<>();
+            try {
+                for (var op : runtime.allOpenOps()) {
+                    pairs.add(FactionManager.pairKey(op.attackerId, op.defenderId));
+                }
+            } catch (RuntimeException ignored) {
+                // fail to the relation/war checks alone
+            }
+            invasionPairs = pairs;
+            invasionCacheAt = now;
+        }
+        return invasionPairs.contains(FactionManager.pairKey(a, b));
     }
 
     private boolean canBuild(Player player, Block block) {
@@ -41,6 +71,31 @@ public final class ProtectionListener implements Listener {
         Faction mine = manager.factionOf(player.getUniqueId());
         if (mine != null && mine.id().equals(owner.id())) {
             return true;
+        }
+        // v1.6.16 TRUST: a player the claim-owning faction trusts may build/open
+        // here, member or not - even a member of an enemy faction (trust is the
+        // owner's grant, by player; see logic.TrustAccess for the scope pin).
+        if (TrustAccess.canAccess(owner.trustedPlayers(), player.getUniqueId(), false)) {
+            return true;
+        }
+        // v1.6.17 GROUP TRUST: members of a trusted faction / employees of a
+        // trusted company get the same access, read live from membership -
+        // but WAR OVERRIDES (Tyler's ruling): enemy relation or active
+        // war/invasion between the visitor's faction and the owner suspends
+        // group trust on both paths. Per-player trust above is untouched.
+        if (!owner.trustedFactions().isEmpty() || !owner.trustedCompanies().isEmpty()) {
+            boolean viaFaction = mine != null && owner.trustedFactions().contains(mine.id());
+            boolean viaCompany = manager.companiesHook()
+                    .isMemberOfAny(owner.trustedCompanies(), player.getUniqueId());
+            if (viaFaction || viaCompany) {
+                boolean warSuspended = mine != null
+                        && (manager.relationBetween(mine, owner) == Relation.ENEMY
+                        || manager.warData(mine, owner) != null
+                        || invasionOpenBetween(mine.id(), owner.id()));
+                if (TrustAccess.groupCanAccess(viaFaction, viaCompany, warSuspended)) {
+                    return true;
+                }
+            }
         }
         // Phase 4 raiding: during a declared war, enemies may break/place in each other's claims.
         if (mine != null && plugin.getConfig().getBoolean("raiding.break-in-enemy-claims", true)

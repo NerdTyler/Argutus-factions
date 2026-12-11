@@ -56,6 +56,13 @@ public final class SharedRecord {
     public UUID leader;              // nullable (Anarchist / NPC-led)
     public UUID deputy;
     public final Map<UUID, MemberRow> members = new LinkedHashMap<>();
+    /** v1.6.16 TRUST: outsiders trusted with claim access — faction-global like the
+     *  roster (NOT physical state), so it syncs in the shared record beside it. */
+    public final Set<UUID> trusted = new LinkedHashSet<>();
+    /** v1.6.17 GROUP TRUST: trusted faction / company ids - faction-global
+     *  like per-player trust, synced beside it. Absent on old records = empty. */
+    public final Set<UUID> trustedFactions = new LinkedHashSet<>();
+    public final Set<UUID> trustedCompanies = new LinkedHashSet<>();
     public double treasury;
     /** Relation declared BY this faction toward another faction id. Initiator's entry governs (§3.2). */
     public final Map<UUID, String> relations = new LinkedHashMap<>();
@@ -169,6 +176,9 @@ public final class SharedRecord {
         for (var e : members.entrySet()) {
             m.put("member." + e.getKey(), e.getValue().rank.name() + "|" + e.getValue().joinedAt + "|" + e.getValue().contribution);
         }
+        for (UUID t : trusted) m.put("trusted." + t, "TRUST");
+        for (UUID t : trustedFactions) m.put("trusted-faction." + t, "TRUST");
+        for (UUID t : trustedCompanies) m.put("trusted-company." + t, "TRUST");
         for (var e : relations.entrySet()) m.put("relation." + e.getKey(), e.getValue());
         for (var e : warsAuthoritative.entrySet()) {
             WarRow w = e.getValue();
@@ -231,7 +241,13 @@ public final class SharedRecord {
         for (var e : m.entrySet()) {
             String k = e.getKey(), v = e.getValue();
             try {
-                if (k.startsWith("member.")) {
+                if (k.startsWith("trusted-faction.")) {
+                    r.trustedFactions.add(UUID.fromString(k.substring(16)));
+                } else if (k.startsWith("trusted-company.")) {
+                    r.trustedCompanies.add(UUID.fromString(k.substring(16)));
+                } else if (k.startsWith("trusted.")) {
+                    r.trusted.add(UUID.fromString(k.substring(8)));
+                } else if (k.startsWith("member.")) {
                     String[] p = v.split("\\|", -1);
                     r.members.put(UUID.fromString(k.substring(7)), new MemberRow(
                             Rank.fromName(p[0]), parseLong(p.length > 1 ? p[1] : null, 0),
