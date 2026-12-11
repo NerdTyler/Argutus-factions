@@ -394,6 +394,234 @@ public final class FactionManager {
         return String.format("%.0f", amount);
     }
 
+    // ---------- UNBURN restitution (1.6.20) ----------
+    // Tyler's doctrine: credit-only unburn, never double-pay. A manifest
+    // id is claimed in restitution-applied.yml BEFORE any credit lands;
+    // an already-applied id skips the whole manifest forever. A failed
+    // credit is loud (SEVERE) and queues in restitution-pending.yml for
+    // retry on enable — it is never silent and never dropped. There is
+    // no payer debit: the credit repays a documented past burn.
+
+    private final java.util.Set<String> appliedRestitutionIds = new java.util.LinkedHashSet<>();
+    private final List<com.argutus.factions.logic.RestitutionMath.Entry> pendingRestitution = new ArrayList<>();
+    private boolean restitutionLoaded;
+
+    private java.io.File restitutionAppliedFile() {
+        return new java.io.File(plugin.getDataFolder(), "restitution-applied.yml");
+    }
+
+    private java.io.File restitutionPendingFile() {
+        return new java.io.File(plugin.getDataFolder(), "restitution-pending.yml");
+    }
+
+    /** Load applied ids + pending queue (additive files; absent = empty). */
+    public void loadRestitutionState() {
+        if (restitutionLoaded) return;
+        restitutionLoaded = true;
+        try {
+            java.io.File applied = restitutionAppliedFile();
+            if (applied.isFile()) {
+                var yaml = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(applied);
+                appliedRestitutionIds.addAll(yaml.getStringList("applied-manifests"));
+            }
+            java.io.File pending = restitutionPendingFile();
+            if (pending.isFile()) {
+                var yaml = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(pending);
+                for (String line : yaml.getStringList("pending")) {
+                    try {
+                        pendingRestitution.add(com.argutus.factions.logic.RestitutionMath.parseLine(line));
+                    } catch (IllegalArgumentException e) {
+                        plugin.getLogger().severe("[restitution] unreadable pending entry kept out of the queue: "
+                                + line + " (" + e.getMessage() + ") - fix restitution-pending.yml by hand");
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            plugin.getLogger().severe("[restitution] could not load restitution state: " + e);
+        }
+        plugin.getLogger().info("[restitution] applied manifests " + appliedRestitutionIds.size()
+                + ", pending credits " + pendingRestitution.size() + ".");
+    }
+
+    /** Enable hook: load state, then retry every pending credit once. */
+    public void loadRestitution() {
+        loadRestitutionState();
+        retryPendingRestitution();
+    }
+
+    private boolean persistRestitutionApplied() {
+        try {
+            plugin.getDataFolder().mkdirs();
+            var yaml = new org.bukkit.configuration.file.YamlConfiguration();
+            yaml.set("applied-manifests", new ArrayList<>(appliedRestitutionIds));
+            yaml.save(restitutionAppliedFile());
+            return true;
+        } catch (java.io.IOException | RuntimeException e) {
+            plugin.getLogger().severe("[restitution] could not persist restitution-applied.yml: " + e);
+            return false;
+        }
+    }
+
+    private boolean persistRestitutionPending() {
+        try {
+            plugin.getDataFolder().mkdirs();
+            var yaml = new org.bukkit.configuration.file.YamlConfiguration();
+            List<String> lines = new ArrayList<>();
+            for (var e : pendingRestitution) lines.add(e.toLine());
+            yaml.set("pending", lines);
+            yaml.save(restitutionPendingFile());
+            return true;
+        } catch (java.io.IOException | RuntimeException e) {
+            plugin.getLogger().severe("[restitution] could not persist restitution-pending.yml: " + e
+                    + " - pending entries: " + pendingRestitution);
+            return false;
+        }
+    }
+
+    /** Credit one entry. Returns null on success, else the failure reason. */
+    private String creditRestitutionEntry(com.argutus.factions.logic.RestitutionMath.Entry entry) {
+        switch (entry.kind()) {
+            case FACTION -> {
+                Faction f = byId(entry.recipientId());
+                if (f == null) return "faction " + entry.recipientId() + " (" + entry.recipientName() + ") not found";
+                if (!f.treasury().deposit(entry.amount())) return "treasury deposit refused";
+                return null;
+            }
+            case PLAYER -> {
+                if (economy == null) return "no Vault economy";
+                if (!deposit(entry.recipientId(), entry.amount())) return "Vault depositPlayer failed";
+                return null;
+            }
+        }
+        return "unknown kind";
+    }
+
+    /** Loud queue: a failed credit is SEVERE-logged and persisted pending. */
+    public void queuePendingRestitution(com.argutus.factions.logic.RestitutionMath.Entry entry, String reason) {
+        loadRestitutionState();
+        plugin.getLogger().severe("[restitution] credit FAILED (" + reason + "), queued pending for retry on enable: "
+                + entry.toLine());
+        if (!pendingRestitution.contains(entry)) pendingRestitution.add(entry);
+        persistRestitutionPending();
+    }
+
+    /**
+     * Apply a parsed manifest. Idempotent per manifest id: already-applied
+     * manifests are skipped whole and announced. New manifests are claimed
+     * (persisted) before the first credit, so a crash or a re-run can
+     * never double-pay; failed credits queue pending. Broadcasts the
+     * credited total and recipient count; returns a summary string.
+     */
+    public String applyRestitution(List<com.argutus.factions.logic.RestitutionMath.Entry> entries) {
+        loadRestitutionState();
+        StringBuilder summary = new StringBuilder();
+        long creditedCents = 0;
+        java.util.Set<String> recipients = new java.util.HashSet<>();
+        int pendingNow = 0;
+        boolean factionCredited = false;
+        for (var manifest : com.argutus.factions.logic.RestitutionMath.byManifest(entries).entrySet()) {
+            String id = manifest.getKey();
+            if (!com.argutus.factions.logic.RestitutionMath.shouldApply(id, appliedRestitutionIds)) {
+                String line = "Restitution manifest " + id + " already applied - skipped whole, nobody paid twice.";
+                Bukkit.broadcastMessage(color("&6[F] &f" + line));
+                plugin.getLogger().info("[restitution] " + line);
+                summary.append(line).append('\n');
+                continue;
+            }
+            appliedRestitutionIds.add(id);
+            if (!persistRestitutionApplied()) {
+                appliedRestitutionIds.remove(id);
+                String line = "Restitution manifest " + id + " ABORTED: could not persist the applied claim, "
+                        + "so no credits were made (never double-pay beats pay-now).";
+                plugin.getLogger().severe("[restitution] " + line);
+                summary.append(line).append('\n');
+                continue;
+            }
+            int ok = 0;
+            for (var entry : manifest.getValue()) {
+                String error = creditRestitutionEntry(entry);
+                if (error == null) {
+                    ok++;
+                    creditedCents += entry.amountCents();
+                    recipients.add(entry.kind() + ":" + entry.recipientId());
+                    if (entry.kind() == com.argutus.factions.logic.RestitutionMath.Kind.FACTION) factionCredited = true;
+                    plugin.getLogger().info("[restitution] credited " + entry.toLine());
+                } else {
+                    // Credit-only: no payer to refund, so the verdict is QUEUE_PENDING.
+                    guardCredit("restitution " + id, entry.amount(), false, false);
+                    queuePendingRestitution(entry, error);
+                    pendingNow++;
+                }
+            }
+            summary.append("Restitution manifest ").append(id).append(" applied: ").append(ok)
+                    .append(" credited, ").append(manifest.getValue().size() - ok).append(" pending.\n");
+        }
+        if (factionCredited) save();
+        if (creditedCents > 0 || pendingNow > 0) {
+            String line = "Restitution (unburn): " + String.format("%.2f", creditedCents / 100.0)
+                    + " credited to " + recipients.size() + " recipient(s)"
+                    + (pendingNow > 0 ? ", " + pendingNow + " credit(s) pending retry" : "") + ".";
+            Bukkit.broadcastMessage(color("&6[F] &f" + line));
+            plugin.getLogger().info("[restitution] " + line);
+            summary.append(line).append('\n');
+        }
+        return summary.toString().strip();
+    }
+
+    /** Retry queued credits (enable). Successes leave the queue; failures stay, loud. */
+    public String retryPendingRestitution() {
+        loadRestitutionState();
+        if (pendingRestitution.isEmpty()) return "No pending restitution credits.";
+        int ok = 0;
+        boolean factionCredited = false;
+        for (var entry : new ArrayList<>(pendingRestitution)) {
+            String error = creditRestitutionEntry(entry);
+            if (error == null) {
+                pendingRestitution.remove(entry);
+                ok++;
+                if (entry.kind() == com.argutus.factions.logic.RestitutionMath.Kind.FACTION) factionCredited = true;
+                plugin.getLogger().info("[restitution] pending credit landed on retry: " + entry.toLine());
+            } else {
+                plugin.getLogger().severe("[restitution] pending credit STILL failing (" + error
+                        + "), stays queued: " + entry.toLine());
+            }
+        }
+        persistRestitutionPending();
+        if (factionCredited) save();
+        String line = "Restitution pending retry: " + ok + " credited, "
+                + pendingRestitution.size() + " still pending.";
+        plugin.getLogger().info("[restitution] " + line);
+        return line;
+    }
+
+    /** Applied manifest ids + pending queue, for /f admin restitution status. */
+    public String restitutionStatus() {
+        loadRestitutionState();
+        StringBuilder sb = new StringBuilder();
+        sb.append("Restitution applied manifests (").append(appliedRestitutionIds.size()).append("): ")
+                .append(appliedRestitutionIds.isEmpty() ? "none" : String.join(", ", appliedRestitutionIds));
+        sb.append("\nRestitution pending credits: ").append(pendingRestitution.size());
+        for (var e : pendingRestitution) sb.append("\n  pending: ").append(e.toLine());
+        return sb.toString();
+    }
+
+    /**
+     * Conservation guardrail for this manager's own transfers: a landed
+     * debit whose credit failed must refund the payer or queue pending —
+     * never burn silently. Logs SEVERE on any non-OK verdict; the caller
+     * performs the refund/queue the verdict names.
+     */
+    public com.argutus.factions.logic.RestitutionMath.Verdict guardCredit(
+            String context, double debit, boolean creditLanded, boolean payerKnown) {
+        var verdict = com.argutus.factions.logic.RestitutionMath.verdict(debit > 0, creditLanded, payerKnown);
+        if (verdict != com.argutus.factions.logic.RestitutionMath.Verdict.OK) {
+            plugin.getLogger().severe("[conservation] " + context + ": debit " + debit
+                    + " landed but the credit FAILED - verdict " + verdict
+                    + " (money must not burn; caller refunds or queues).");
+        }
+        return verdict;
+    }
+
     // ---------- government helpers ----------
     public GovernmentModule govOf(Faction f) {
         return govs.get(f.governmentId());
@@ -971,7 +1199,20 @@ public final class FactionManager {
         double sweep = f.treasury().balance() + Math.max(0, f.realmFund());
         for (double v : f.fiefFunds().values()) sweep += Math.max(0, v);
         for (var c : coups) if (c.factionId().equals(f.id())) sweep += c.bond();
-        if (sweep > 0 && f.leader() != null) deposit(f.leader(), sweep);
+        if (sweep > 0 && f.leader() != null && !deposit(f.leader(), sweep)) {
+            // 1.6.20 guardrail: the dissolving faction cannot be refunded,
+            // so the sweep queues as pending restitution for the leader.
+            guardCredit("disband sweep of " + f.name(), sweep, false, false);
+            double exact = Math.round(sweep * 100.0) / 100.0;
+            if (exact > 0) {
+                queuePendingRestitution(new com.argutus.factions.logic.RestitutionMath.Entry(
+                        "guardrail-disband-" + f.id(),
+                        com.argutus.factions.logic.RestitutionMath.Kind.PLAYER,
+                        f.leader(), nameOf(f.leader()), exact,
+                        "disband sweep (treasury+realm fund+fief funds+coup bonds) Vault credit failed"),
+                        "disband sweep Vault credit failed");
+            }
+        }
         for (String claim : new ArrayList<>(f.claims())) {
             claimOwner.remove(claim);
         }
@@ -1005,7 +1246,11 @@ public final class FactionManager {
         // royal treasury instead of stranding until disband.
         Double strandedBox = f.fiefFunds().remove(player);
         double stranded = strandedBox == null ? 0 : Math.max(0, strandedBox);
-        if (stranded > 0) f.treasury().deposit(stranded);
+        if (stranded > 0 && !f.treasury().deposit(stranded)) {
+            // 1.6.20 guardrail: REFUND_PAYER - restore the fief fund.
+            guardCredit("departing-lord fief sweep in " + f.name(), stranded, false, true);
+            f.fiefFunds().put(player, strandedBox);
+        }
         f.members().remove(player);
         playerFaction.remove(player);
         chatModes.remove(player);
@@ -1435,10 +1680,15 @@ public final class FactionManager {
                     if (!f.treasury().withdraw(total)) {
                         announce(f, "&cThe WAR vote passed but the treasury cannot pay the "
                                 + money(total) + " religious-war cost - declaration aborted.");
+                    } else if (!target.treasury().deposit(total)) {
+                        // 1.6.20 guardrail: REFUND_PAYER, declaration aborted.
+                        guardCredit("religious-war cost to " + target.name(), total, false, true);
+                        f.treasury().deposit(total);
+                        announce(f, "&cReligious-war cost " + money(total) + " could not be credited to "
+                                + target.name() + " - refunded to your treasury, declaration aborted.");
                     } else {
                         // 1.6.19: declaration + Call costs land in the
                         // opposing (victim) faction's treasury.
-                        target.treasury().deposit(total);
                         announce(f, "Religious-war cost " + money(total) + " paid to " + target.name() + " treasury.");
                         java.util.Set<String> types = dual
                                 ? java.util.Set.of("RELIGIOUS", "TERRITORIAL") : java.util.Set.of("RELIGIOUS");
@@ -1478,8 +1728,15 @@ public final class FactionManager {
                             + money(plugin.getConfig().getDouble("succession.interim-treasury-cap", 200)) + "/day.");
                 } else if (f.treasury().withdraw(amount)) {
                     noteInterimSpend(f, amount);
-                    deposit(recipient, amount);
-                    announce(f, "Treasury paid " + money(amount) + " to " + nameOf(recipient) + " (voted spend).");
+                    if (!deposit(recipient, amount)) {
+                        // 1.6.20 guardrail: REFUND_PAYER - back to the treasury.
+                        guardCredit("voted spend to " + nameOf(recipient), amount, false, true);
+                        f.treasury().deposit(amount);
+                        announce(f, "&cVoted spend of " + money(amount) + " could not be credited to "
+                                + nameOf(recipient) + " - refunded to the treasury.");
+                    } else {
+                        announce(f, "Treasury paid " + money(amount) + " to " + nameOf(recipient) + " (voted spend).");
+                    }
                 } else {
                     announce(f, "&cVoted spend of " + money(amount) + " failed - treasury is short.");
                 }
@@ -2066,7 +2323,11 @@ public final class FactionManager {
             double totalCost = each * f.memberCount();
             if (f.treasury().withdraw(totalCost)) {
                 for (UUID member : f.members().keySet()) {
-                    deposit(member, each);
+                    if (!deposit(member, each)) {
+                        // 1.6.20 guardrail: REFUND_PAYER - back to the treasury.
+                        guardCredit("oligarchy dividend to " + nameOf(member), each, false, true);
+                        f.treasury().deposit(each);
+                    }
                 }
                 announce(f, "&eThe Board declares a dividend: " + money(each) + " to every member.");
             }
@@ -2095,7 +2356,11 @@ public final class FactionManager {
             return;
         }
         for (UUID member : eligible) {
-            deposit(member, each);
+            if (!deposit(member, each)) {
+                // 1.6.20 guardrail: REFUND_PAYER - back to the treasury.
+                guardCredit("collective dividend to " + nameOf(member), each, false, true);
+                f.treasury().deposit(each);
+            }
         }
         announce(f, "&eCollective dividend: " + money(each) + " to each of " + eligible.size()
                 + " contributing members. The reserve holds " + money(collective.dividendReserve()) + ".");

@@ -2498,3 +2498,76 @@ amounts retuned. Additive records: old saves/records load clean.
   faction's treasury, named to the payer only.
 - **Overclaim 100/chunk:** paid to the victim faction's treasury,
   announced to both sides.
+
+## UNBURN restitution + conservation guardrails (1.6.20, 2026-12-11)
+
+Tyler: credit-only unburn, never double-pay; audit and fix future
+burns. Restitution repays money a past sink burned (pre-1.6.18/1.6.19
+charges): the credit is minted against the documented burn, there is
+NO payer debit, and every credit names its evidence.
+
+- **Manifest** (pure logic `logic/RestitutionMath.java`): one pipe
+  line per credit, `manifestId|kind|recipientUuid|recipientName|amount|evidence`,
+  kind `FACTION` (treasury deposit + save) or `PLAYER` (Vault
+  `depositPlayer`). Blank lines and `#` comments are skipped; any bad
+  line aborts the whole manifest with its line number — never a
+  half-applied manifest. Amounts must be positive, finite, exact to
+  the cent (judged on the written text via BigDecimal).
+- **Never double-pay:** the manifest id is claimed in
+  `restitution-applied.yml` (plugin data folder, additive) BEFORE the
+  first credit lands. An already-applied id skips the whole manifest
+  and announces the skip. If the claim cannot be persisted, the
+  manifest aborts with zero credits — never-double-pay beats pay-now.
+  Named limit: a crash between claim and credit leaves that entry
+  uncredited and unqueued; the per-credit INFO log is the audit trail
+  and a follow-up manifest with a NEW id is the remedy.
+- **Failed credits are never silent:** SEVERE log + queued in
+  `restitution-pending.yml`, retried once on enable (successes leave
+  the queue, failures stay and log SEVERE again). A faction that no
+  longer exists queues the same way.
+- **Command (console-safe):** `/f admin restitution <file>` reads the
+  manifest from the plugin data folder (plain file name only, no path
+  traversal) and applies it; `/f admin restitution status` lists
+  applied manifest ids and the pending queue. Applying broadcasts the
+  credited total and recipient count.
+- **ONE-SERVER RULE (named limit):** applied/pending state is
+  per-server (each server's data folder). Apply a given manifest on
+  ONE server only — applying it on both would double-pay, because the
+  other server's applied file has never seen the id. Company and
+  citizen/NPC recipients are NOT in this seam (kinds are FACTION and
+  PLAYER only); those unburns belong to their owning plugins.
+- **Conservation guardrail:** `RestitutionMath.assertConserved(debit,
+  credit)` (cent-exact, throws on mismatch) and the transfer verdict
+  `OK / REFUND_PAYER / QUEUE_PENDING` — a landed debit whose credit
+  failed refunds a known payer, otherwise the credit queues pending;
+  it is never dropped. `FactionManager.guardCredit(...)` logs SEVERE
+  on any non-OK verdict. Manager paths routed through it in 1.6.20:
+  disband sweep (queues pending restitution to the leader), departing
+  lord's fief sweep (restores the fund), religious-war vote cost
+  (refunds + aborts the declaration), voted spend, oligarchy and
+  collective dividends (refund the treasury). Restitution credits
+  themselves verdict QUEUE_PENDING (credit-only, no payer).
+
+### Sink-scan checklist (every future money wave)
+
+Run before shipping any wave that touches money, per tree, and
+account for every hit — a debit with no named credit is a burn:
+
+```
+# debits: every hit needs a same-flow credit, refund, or queue
+grep -rnE 'withdrawPlayer|\.withdraw\(|withdrawFief|setBalance\(' src/main/java
+# credits whose result is ignored: the failure path must be loud
+grep -rnE '^\s*[A-Za-z0-9_.()]*\.(deposit|depositPlayer)\(' src/main/java
+grep -rn 'deposit(' src/main/java | grep -vE 'if \(|return|&&|\|\||=|!'
+# burn vocabulary in comments/code: each must name its recipient
+grep -rniE 'burn|sink|evaporat|destroy(ed)? money|fee.*(gone|removed)|forfeit' src/main/java
+# balance writes that bypass the ledger
+grep -rnE 'treasury\(\)\.setBalance|realmFund *[-+]=|fiefFunds\(\)\.(remove|clear)' src/main/java
+```
+
+For each debit found, write down: payer, recipient, exact amount
+(debit == credit to the cent, `assertConserved` where both legs are
+in hand), what happens when the credit fails (verdict: refund or
+queue, SEVERE log either way), and the announcement naming the
+recipient. A deliberate sink needs Tyler's explicit ruling recorded
+in this SPEC — "the fee just disappears" is never a default.

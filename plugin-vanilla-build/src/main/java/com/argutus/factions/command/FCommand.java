@@ -3561,7 +3561,7 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
             return true;
         }
         if (args.length < 2) {
-            sender.sendMessage("/f admin reload|setgov <faction> <gov>|disband <faction>|bypass|military status|payroll|crisis <faction>|tradition status|grant|revoke|progress|legacy <faction> ...|veto list|veto register|veto charter <id> on|off");
+            sender.sendMessage("/f admin restitution <file>|restitution status|reload|setgov <faction> <gov>|disband <faction>|bypass|military status|payroll|crisis <faction>|tradition status|grant|revoke|progress|legacy <faction> ...|veto list|veto register|veto charter <id> on|off");
             return true;
         }
         switch (args[1].toLowerCase()) {
@@ -3699,6 +3699,41 @@ public final class FCommand implements CommandExecutor, TabCompleter, Listener {
                         sender.sendMessage("Charter " + args[3] + " active=" + args[4] + ".");
                     }
                     default -> sender.sendMessage("Usage: /f admin veto list|register|charter");
+                }
+            }
+            case "restitution" -> {
+                // 1.6.20 UNBURN: console-safe. <file> is a manifest in the
+                // plugin data folder; status lists applied ids + pending.
+                if (args.length < 3) {
+                    sender.sendMessage("Usage: /f admin restitution <manifest file>|status");
+                    return true;
+                }
+                if (args[2].equalsIgnoreCase("status")) {
+                    for (String line : m().restitutionStatus().split("\n")) sender.sendMessage(line);
+                    return true;
+                }
+                String name = args[2];
+                if (name.contains("/") || name.contains("\\") || name.contains("..")) {
+                    sender.sendMessage("Manifest must be a plain file name in the plugin data folder.");
+                    return true;
+                }
+                java.io.File file = new java.io.File(plugin.getDataFolder(), name);
+                if (!file.isFile()) {
+                    sender.sendMessage("Manifest not found in plugin data folder: " + name);
+                    return true;
+                }
+                try {
+                    var entries = com.argutus.factions.logic.RestitutionMath.parseLines(
+                            java.nio.file.Files.readAllLines(file.toPath()));
+                    if (entries.isEmpty()) {
+                        sender.sendMessage("Manifest " + name + " has no entries; nothing applied.");
+                        return true;
+                    }
+                    for (String line : m().applyRestitution(entries).split("\n")) sender.sendMessage(line);
+                } catch (IllegalArgumentException e) {
+                    sender.sendMessage("Manifest refused, nothing applied: " + e.getMessage());
+                } catch (java.io.IOException e) {
+                    sender.sendMessage("Could not read manifest " + name + ": " + e.getMessage());
                 }
             }
             default -> sender.sendMessage("Unknown admin command.");

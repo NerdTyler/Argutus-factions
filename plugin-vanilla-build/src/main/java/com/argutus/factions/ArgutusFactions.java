@@ -70,6 +70,8 @@ public final class ArgutusFactions extends JavaPlugin {
                 getConfig().getBoolean("unitary.enabled", true), getDataFolder(), getConfig(),
                 getDescription().getVersion(), getLogger());
         manager.load();
+        // 1.6.20 UNBURN: restitution applied/pending state + pending retry.
+        manager.loadRestitution();
         // v1.4.0: constitution migration (MIGRATION + reviewPending) + succession activity grace.
         manager.migrateConstitutionsAndSuccession();
         constitutionHook = new com.argutus.factions.hook.ConstitutionHook(manager);
